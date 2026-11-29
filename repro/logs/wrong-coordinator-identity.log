@@ -1,0 +1,19 @@
+Reproducing the gaps on a local set of three keypers and a coordinator
+suite: shutter-governance-protocol, commit d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; nothing connects outside this machine
+
+== A wrong coordinator identity
+  command: python repro/reproduce_gaps.py wrong-coordinator-identity
+  setup: three keypers; keyper 2 restarts trusting another coordinator's address,
+         as with a wrong COORDINATOR_IDENTITY; then an election is registered
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  key generation scans:        registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  key finalized:               False
+  keyper 2 after:              /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  warnings and errors logged:  op=bootstrap keyper=2 url=http://127.0.0.1:<port> status=error err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=error election=<election 1> err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=failed election=<election 1> (voting_start passed without a key)
+  REPRODUCED: /health answered 200, and the key generation failed
+
+REPRODUCED      wrong-coordinator-identity

@@ -1,0 +1,79 @@
+Reproducing the gaps on a local set of three keypers and a coordinator
+suite: shutter-governance-protocol, commit d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; nothing connects outside this machine
+
+== A keyper restarted without its key share
+  command: python repro/reproduce_gaps.py restart-without-share
+  setup: three keypers (any 2 of 3 can decrypt), key generated, two ballots cast, expected totals [6, 15, 0]
+  step: keyper 2 restarts on an empty state folder, so its key share is gone;
+        keyper 3 is down at count time, so the count needs keyper 2
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  count (coordinator):         tally_abandoned
+  result published:            none
+  decryption shares published: 0
+  warnings and errors logged:  op=aggregate keyper=2 status=error http=503 election=<election 1>
+                               op=aggregate keyper=3 status=unreachable election=<election 1> err=HTTPConnectionPool(host='127.0.0.1', port=<port>): Max retries exceeded with url: /aggregate (Caused by NewConnectionError("HTTPConnection(host='127.0.0.1', port=<port>): Failed to establish a new connection: [Errno 111] Connection refused"))
+                               op=tally status=abandoned phase=aggregate reason=unreachable election=<election 1> attempts=5 — stalled; admin 'retry' (clearTallyStalled) required to resume
+  REPRODUCED: /health answered 200 on a keyper without its share, and the vote count was abandoned
+
+== One keyper of three loses its share
+  command: python repro/reproduce_gaps.py lost-share-of-three
+  setup: three keypers (any 2 of 3 can decrypt), key generated, two ballots cast, expected totals [6, 15, 0]
+  first, for comparison, the same set with no keyper changed:
+  count (coordinator):         tallied
+  result published:            [6, 15, 0]
+  decryption shares published: 3
+  warnings and errors logged:  none
+  then a fresh set, the same steps, and keyper 2 restarts on an empty state folder:
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  count (coordinator):         tallied
+  result published:            [6, 15, 0]
+  decryption shares published: 2
+  warnings and errors logged:  op=aggregate keyper=2 status=error http=503 election=<election 1>
+                               op=decrypt keyper=2 status=error http=503 election=<election 1>
+  REPRODUCED: the count still tallied, on the two shares left instead of three, and keyper 2's /health answered 200; the lost redundancy is not flagged by /health
+
+== A wrong coordinator identity
+  command: python repro/reproduce_gaps.py wrong-coordinator-identity
+  setup: three keypers; keyper 2 restarts trusting another coordinator's address,
+         as with a wrong COORDINATOR_IDENTITY; then an election is registered
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  key generation scans:        registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  key finalized:               False
+  keyper 2 after:              /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  warnings and errors logged:  op=bootstrap keyper=2 url=http://127.0.0.1:<port> status=error err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=error election=<election 1> err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=failed election=<election 1> (voting_start passed without a key)
+  REPRODUCED: /health answered 200, and the key generation failed
+
+== A clock about five minutes off
+  command: python repro/reproduce_gaps.py clock-skew
+  keyper 2's clock +295 s from the true time; then an election is registered
+  key generation scans:        finalized
+  key finalized:               True
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=True elections=1
+  keypers bootstrapped:        3 of 3
+  warnings and errors logged:  none
+  keyper 2's clock +305 s from the true time; then an election is registered
+  key generation scans:        registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  key finalized:               False
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  keypers bootstrapped:        1 of 3
+  warnings and errors logged:  op=bootstrap keyper=2 url=http://127.0.0.1:<port> status=error err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=error election=<election 1> err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=failed election=<election 1> (voting_start passed without a key)
+  keyper 2's clock -305 s from the true time; then an election is registered
+  key generation scans:        registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  key finalized:               False
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  keypers bootstrapped:        1 of 3
+  warnings and errors logged:  op=bootstrap keyper=2 url=http://127.0.0.1:<port> status=error err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=error election=<election 1> err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=failed election=<election 1> (voting_start passed without a key)
+  REPRODUCED: at 305 s either way /health answered 200 and the keyper did not bootstrap; at 295 s it did
+
+REPRODUCED      restart-without-share
+REPRODUCED      lost-share-of-three
+REPRODUCED      wrong-coordinator-identity
+REPRODUCED      clock-skew

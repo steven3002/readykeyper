@@ -1,0 +1,20 @@
+Reproducing the gaps on a local set of three keypers and a coordinator
+suite: shutter-governance-protocol, commit d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; nothing connects outside this machine
+
+== A keyper restarted without its key share
+  command: python repro/reproduce_gaps.py restart-without-share
+  setup: three keypers (any 2 of 3 can decrypt), key generated, two ballots cast, expected totals [6, 15, 0]
+  step: keyper 2 restarts on an empty state folder, so its key share is gone;
+        keyper 3 is down at count time, so the count needs keyper 2
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  count (coordinator):         tally_abandoned
+  result published:            none
+  decryption shares published: 0
+  warnings and errors logged:  op=aggregate keyper=2 status=error http=503 election=<election 1>
+                               op=aggregate keyper=3 status=unreachable election=<election 1> err=HTTPConnectionPool(host='127.0.0.1', port=<port>): Max retries exceeded with url: /aggregate (Caused by NewConnectionError("HTTPConnection(host='127.0.0.1', port=<port>): Failed to establish a new connection: [Errno 111] Connection refused"))
+                               op=tally status=abandoned phase=aggregate reason=unreachable election=<election 1> attempts=5 — stalled; admin 'retry' (clearTallyStalled) required to resume
+  REPRODUCED: /health answered 200 on a keyper without its share, and the vote count was abandoned
+
+REPRODUCED      restart-without-share

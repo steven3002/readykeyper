@@ -1,0 +1,32 @@
+Reproducing the gaps on a local set of three keypers and a coordinator
+suite: shutter-governance-protocol, commit d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; nothing connects outside this machine
+
+== A clock about five minutes off
+  command: python repro/reproduce_gaps.py clock-skew
+  keyper 2's clock +295 s from the true time; then an election is registered
+  key generation scans:        finalized
+  key finalized:               True
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=True elections=1
+  keypers bootstrapped:        3 of 3
+  warnings and errors logged:  none
+  keyper 2's clock +305 s from the true time; then an election is registered
+  key generation scans:        registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  key finalized:               False
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  keypers bootstrapped:        1 of 3
+  warnings and errors logged:  op=bootstrap keyper=2 url=http://127.0.0.1:<port> status=error err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=error election=<election 1> err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=failed election=<election 1> (voting_start passed without a key)
+  keyper 2's clock -305 s from the true time; then an election is registered
+  key generation scans:        registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  key finalized:               False
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  keypers bootstrapped:        1 of 3
+  warnings and errors logged:  op=bootstrap keyper=2 url=http://127.0.0.1:<port> status=error err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=error election=<election 1> err=401 Client Error: UNAUTHORIZED for url: http://127.0.0.1:<port>/auth/bootstrap
+                               op=dkg status=failed election=<election 1> (voting_start passed without a key)
+  REPRODUCED: at 305 s either way /health answered 200 and the keyper did not bootstrap; at 295 s it did
+
+REPRODUCED      clock-skew

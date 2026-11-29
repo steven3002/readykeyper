@@ -1,0 +1,23 @@
+Reproducing the gaps on a local set of three keypers and a coordinator
+suite: shutter-governance-protocol, commit d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; nothing connects outside this machine
+
+== One keyper of three loses its share
+  command: python repro/reproduce_gaps.py lost-share-of-three
+  setup: three keypers (any 2 of 3 can decrypt), key generated, two ballots cast, expected totals [6, 15, 0]
+  first, for comparison, the same set with no keyper changed:
+  count (coordinator):         tallied
+  result published:            [6, 15, 0]
+  decryption shares published: 3
+  warnings and errors logged:  none
+  then a fresh set, the same steps, and keyper 2 restarts on an empty state folder:
+  keyper 2:                    /health 200 {"ok": true}, /status bootstrapped=False elections=0
+  count (coordinator):         tallied
+  result published:            [6, 15, 0]
+  decryption shares published: 2
+  warnings and errors logged:  op=aggregate keyper=2 status=error http=503 election=<election 1>
+                               op=decrypt keyper=2 status=error http=503 election=<election 1>
+  REPRODUCED: the count still tallied, on the two shares left instead of three, and keyper 2's /health answered 200; the lost redundancy is not flagged by /health
+
+REPRODUCED      lost-share-of-three
