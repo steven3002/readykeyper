@@ -1,0 +1,194 @@
+The default check against M1's local set of three keypers and a coordinator
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; the check runs as its own process; nothing connects outside this machine
+
+== A ready keyper
+  command: python check/demo.py ready
+  three keypers, no keyper changed
+  keyper 2, before any election:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  election 1 registered, key generated, two ballots cast
+  keyper 2, after the key generation:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 1 election(s) the API expects
+      info     bootstrapped=true (false is normal before the first election), elections held: 1
+    RESULT: ready
+    exit code 0
+  AS EXPECTED: ready, exit code 0, before and after the key generation
+
+== A keyper restarted without its key share
+  command: python check/demo.py restart-without-share
+  election registered, key generated, two ballots cast; then keyper 2 restarts on an
+  empty state folder, so its key share is gone, and keyper 3 is down
+  keyper 2, before the count:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      FAILED   elections        MISSING <election 1>: the API expects a share this keyper does not hold
+      WARN     elections        not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+  keyper 3, before the count:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 3 address>
+    keyper http://127.0.0.1:<port>
+      FAILED   status           no answer from http://127.0.0.1:<port> (ConnectionError)
+      skipped  pubkey-sig       needs a valid /status
+      skipped  address          needs a valid /status
+      skipped  clock            needs a valid /status
+      skipped  elections        needs a valid /status
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+  count (coordinator): tally_abandoned
+  keyper 2, after the count:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      FAILED   elections        MISSING <election 1>: the API expects a share this keyper does not hold
+      WARN     elections        not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+  AS EXPECTED: keyper 2 fails 'elections' before and after the abandoned count, and keyper 3 fails 'status'; exit code 1
+
+== One keyper of three loses its share
+  command: python check/demo.py lost-share-of-three
+  election registered, key generated, two ballots cast; then keyper 2 restarts on an
+  empty state folder, so its key share is gone; keypers 1 and 3 keep theirs
+  keyper 2, before the count:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      FAILED   elections        MISSING <election 1>: the API expects a share this keyper does not hold
+      WARN     elections        not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+  count (coordinator): tallied, totals [6, 15, 0], on 2 decryption shares
+  keyper 2, after the count (the result is published):
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  once the result is published the API expects no share for the election, so the
+  check has nothing to miss: it sees the lost share only until then
+  AS EXPECTED: keyper 2 fails 'elections' before the count (exit code 1), and is ready once the result is published (exit code 0)
+
+== A wrong coordinator identity
+  command: python check/demo.py wrong-coordinator-identity
+  keyper 2 restarts trusting another coordinator's address, as with a wrong
+  COORDINATOR_IDENTITY
+  keyper 2, before any election:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  key generation scans: registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  keyper 2, after the failed key generation:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  the coordinator identity is only in the keyper's own environment, which this check
+  does not read, so it reports ready; the deep check (M3) is the one that reads it
+  AS EXPECTED: the default check does not see a wrong coordinator identity; exit code 0
+
+== A clock about five minutes off
+  command: python check/demo.py clock-skew
+  keyper 2's clock +295 s from the true time, its Date header too
+  keyper 2:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +295 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  keyper 2's clock +305 s from the true time, its Date header too
+  keyper 2:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      FAILED   clock            Date header is +305 s from this machine's clock (limit 300 s); the keyper will refuse the coordinator's bootstrap
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+  keyper 2's clock -305 s from the true time, its Date header too
+  keyper 2:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      FAILED   clock            Date header is -305 s from this machine's clock (limit 300 s); the keyper will refuse the coordinator's bootstrap
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+  for comparison, keyper 2's clock +305 s as repro/committee.py shifts it: only the
+  keyper's bootstrap check reads the shifted clock, and its Date header shows the true time
+  keyper 2:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  AS EXPECTED: at 305 s either way 'clock' fails, exit code 1; at 295 s it passes. The check reads the Date header, so a clock offset that does not reach the header is not seen
+
+AS EXPECTED      ready                       ready, exit code 0
+AS EXPECTED      restart-without-share       'elections' FAILED, exit code 1
+AS EXPECTED      lost-share-of-three         'elections' FAILED until the result is published, exit code 1
+AS EXPECTED      wrong-coordinator-identity  not seen: ready, exit code 0 (needs the deep check)
+AS EXPECTED      clock-skew                  'clock' FAILED at 305 s either way, exit code 1

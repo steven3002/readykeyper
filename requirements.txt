@@ -1,4 +1,5 @@
-# Everything the reproduction needs, pinned to the versions it was checked with.
+# Everything the reproduction, the check and its tests need, pinned to the versions they
+# were checked with.
 #
 # Shutter's voting suite is not published on PyPI, so it is installed from GitHub at a
 # fixed commit, with the "keyper" extra (Flask, requests and cryptography). An archive of
@@ -45,3 +46,10 @@ typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
 Werkzeug==3.1.9
+
+# The tests of the check (python -m pytest) and what pytest depends on.
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0

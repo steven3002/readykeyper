@@ -1,0 +1,33 @@
+The default check against M1's local set of three keypers and a coordinator
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; the check runs as its own process; nothing connects outside this machine
+
+== A ready keyper
+  command: python check/demo.py ready
+  three keypers, no keyper changed
+  keyper 2, before any election:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  election 1 registered, key generated, two ballots cast
+  keyper 2, after the key generation:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 1 election(s) the API expects
+      info     bootstrapped=true (false is normal before the first election), elections held: 1
+    RESULT: ready
+    exit code 0
+  AS EXPECTED: ready, exit code 0, before and after the key generation
+
+AS EXPECTED      ready                       ready, exit code 0

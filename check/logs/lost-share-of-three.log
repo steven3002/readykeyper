@@ -1,0 +1,37 @@
+The default check against M1's local set of three keypers and a coordinator
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; the check runs as its own process; nothing connects outside this machine
+
+== One keyper of three loses its share
+  command: python check/demo.py lost-share-of-three
+  election registered, key generated, two ballots cast; then keyper 2 restarts on an
+  empty state folder, so its key share is gone; keypers 1 and 3 keep theirs
+  keyper 2, before the count:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      FAILED   elections        MISSING <election 1>: the API expects a share this keyper does not hold
+      WARN     elections        not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+  count (coordinator): tallied, totals [6, 15, 0], on 2 decryption shares
+  keyper 2, after the count (the result is published):
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  once the result is published the API expects no share for the election, so the
+  check has nothing to miss: it sees the lost share only until then
+  AS EXPECTED: keyper 2 fails 'elections' before the count (exit code 1), and is ready once the result is published (exit code 0)
+
+AS EXPECTED      lost-share-of-three         'elections' FAILED until the result is published, exit code 1

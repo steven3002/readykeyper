@@ -1,0 +1,36 @@
+The default check against M1's local set of three keypers and a coordinator
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; the check runs as its own process; nothing connects outside this machine
+
+== A wrong coordinator identity
+  command: python check/demo.py wrong-coordinator-identity
+  keyper 2 restarts trusting another coordinator's address, as with a wrong
+  COORDINATOR_IDENTITY
+  keyper 2, before any election:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  key generation scans: registered_retry -> registered_retry -> registered_retry -> registered_retry -> dkg_failed
+  keyper 2, after the failed key generation:
+  $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+    keyper http://127.0.0.1:<port>
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches --address
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+  the coordinator identity is only in the keyper's own environment, which this check
+  does not read, so it reports ready; the deep check (M3) is the one that reads it
+  AS EXPECTED: the default check does not see a wrong coordinator identity; exit code 0
+
+AS EXPECTED      wrong-coordinator-identity  not seen: ready, exit code 0 (needs the deep check)
