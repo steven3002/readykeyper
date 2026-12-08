@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Check that a keyper is ready to take part in an election.
 
-`/health` only says the process is up. A keyper run with another signing key, with its
-clock off, or restarted without its shares still answers it; the first sign is a failed
-DKG or an abandoned tally. This checks what the coordinator and the tally need from the
-keyper, using the same code they use.
+`/health` only says the process is up. A keyper run with another signing key, pinned to
+the wrong coordinator, or restarted without its shares still answers it; the first sign
+is a failed DKG or an abandoned tally. This checks what the coordinator and the tally
+need from the keyper, using the same code they use.
 
-It needs no secret and opens no key, state or env file. Run it against the public URL you
-gave the admin, from outside your network, before the election is registered, after the
-DKG, and after any restart or restore:
+By default it needs no secret and opens no key, state or env file. Run it against the public URL you gave
+the admin, from outside your network, before the election is registered, after the DKG,
+and after any restart or restore:
 
     python3 check/check_keyper.py --url https://keyper.example.org \\
         --api-url https://vote.example.org --address 0x<your keyper address>
@@ -21,12 +21,27 @@ DKG, and after any restart or restore:
                  share for: a finalized key, this address in the committee, no result yet
 
 `--api-url` is the API base URL the keyper reads from (SHUTTER_GOVERNANCE_PROTOCOL_API_URL).
+The clock is read from the answer's Date header, so behind a proxy that sets its own Date
+it is the proxy's clock that is checked.
 
-What it cannot see from outside: the coordinator identity the keyper trusts, and whether
-its saved state and shares would load after a restart. A lost share shows only once the
-keyper has restarted without it, and only until the election's result is published. The
-clock is read from the answer's Date header, so behind a proxy that sets its own Date it
-is the proxy's clock that is checked.
+`--deep` also reads the keyper's saved state, and runs only inside the keyper's own
+container, where the signing key already is. It takes the key from that environment
+only, opens the state files read-only, and never prints a key, share or token. The
+keyper's image does not hold this file, so python3 reads it from standard input and
+nothing is copied into the container:
+
+    docker compose -f deploy/docker-compose.keyper.yml --env-file deploy/.env.keyper \\
+        exec -T keyper python3 - --deep --url http://localhost:<KEYPER_PORT> < check/check_keyper.py
+
+    coordinator      COORDINATOR_IDENTITY is a 20-byte address (and is --coordinator)
+    state-key        encryption_key.enc decrypts to the key /status serves
+    state-elections  dkg_secrets.enc decrypts and holds the elections /status lists
+    state-tokens     bootstrap_tokens.enc agrees with `bootstrapped` on /status
+    shares           each saved share matches the committee key the API publishes for it
+
+The default checks see a lost share only once the keyper has restarted without it. Run
+`--deep` before a planned restart or upgrade: a file that will not load is lost for good
+when the keyper restarts and saves its next DKG over it.
 
 Every answer must arrive in full within --deadline seconds (default 30) and be at most
 --max-bytes long (default 8 MiB); a slower or larger one fails its check.
@@ -42,6 +57,9 @@ sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
 import email.utils  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import pathlib  # noqa: E402
 import time  # noqa: E402
 
 # The fields of the keyper's /status, which the coordinator reads before every DKG.
@@ -306,11 +324,158 @@ def check_elections(report: Report, body: dict, expected: dict[str, bytes] | Non
                     " before this keyper can take part in the tally")
 
 
+# -- --deep: inside the keyper's container only -------------------------------- #
+
+def signing_key_from_environment():
+    """The only place a key is read: KEYPER_SIGNING_KEY from this process's environment,
+    parsed as the keyper parses it. Returns (address, state key).
+
+    A failed parse is reported only as "not 32-byte hex"; the value is never printed.
+    """
+    from shutter_governance_protocol.core.authz import Signer
+    from shutter_governance_protocol.services.keyper.keyper_persistence import derive_fernet
+
+    raw = os.environ.get("KEYPER_SIGNING_KEY")
+    if not raw:
+        raise ValueError("KEYPER_SIGNING_KEY is not set here; --deep runs inside the keyper's container")
+    try:
+        sk = int(raw, 16)
+        signer = Signer.from_sk(sk)
+    except Exception:  # noqa: BLE001
+        raise ValueError("KEYPER_SIGNING_KEY is not 32-byte hex") from None
+    return signer.identity, derive_fernet(sk)
+
+
+def check_coordinator(report: Report, given: bytes | None) -> None:
+    value = os.environ.get("COORDINATOR_IDENTITY")
+    if not value:
+        report.fail("coordinator", "COORDINATOR_IDENTITY is not set here")
+        return
+    try:
+        pinned = _hex_address(value)
+    except ValueError:
+        report.fail("coordinator", "COORDINATOR_IDENTITY is not a 20-byte hex address (0x + 40 hex);"
+                    " no bootstrap can verify against it")
+        return
+    if given is None:
+        report.ok("coordinator", f"COORDINATOR_IDENTITY is 0x{pinned.hex()}; compare it with the"
+                  " address the admin gave you, or pass --coordinator")
+    elif pinned != given:
+        report.fail("coordinator", f"COORDINATOR_IDENTITY is 0x{pinned.hex()}, but --coordinator"
+                    f" is 0x{given.hex()}; the keyper will refuse the coordinator's bootstrap")
+    else:
+        report.ok("coordinator", f"COORDINATOR_IDENTITY is 0x{pinned.hex()}, the same as --coordinator")
+
+
+def check_state(report: Report, state_dir: pathlib.Path, fernet, body: dict,
+                expected: dict[str, bytes] | None) -> None:
+    """state-key, state-elections, state-tokens and shares.
+
+    The files are decrypted with the keyper's state key, and dkg_secrets.enc is read for
+    the fields keyper_persistence on main loads (share, expires_at). Its load functions
+    are not called: they create the folder, and load_or_create_x25519 writes a new key
+    when the old one does not decrypt.
+    """
+    from cryptography.fernet import InvalidToken
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from shutter_governance_protocol.crypto.points import G2, g2_to_compressed, mul
+
+    def load(name: str, file: str):
+        """The decrypted bytes, None if the file does not exist, or False after a failure."""
+        try:
+            raw = (state_dir / file).read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            report.fail(name, f"{file}: cannot read it ({type(e).__name__})")
+            return False
+        try:
+            return fernet.decrypt(raw)
+        except InvalidToken:
+            report.fail(name, f"{file}: does not decrypt with this keyper's key")
+            return False
+
+    plain = load("state-key", "encryption_key.enc")
+    if plain is None:
+        report.fail("state-key", "encryption_key.enc: missing; the keyper writes it at start,"
+                    f" so {state_dir} is not the folder it uses")
+    elif plain is not False:
+        try:
+            pub = X25519PrivateKey.from_private_bytes(plain).public_key().public_bytes_raw().hex()
+        except ValueError:
+            pub = None
+        if pub is None:
+            report.fail("state-key", "encryption_key.enc: does not hold an X25519 key")
+        elif pub != body["encryptionPubkey"].lower().removeprefix("0x"):
+            report.fail("state-key", "encryption_key.enc: holds another key than the one /status"
+                        " serves, so the keyper is not using this folder")
+        else:
+            report.ok("state-key", "encryption_key.enc decrypts to the key /status serves")
+
+    plain = load("state-elections", "dkg_secrets.enc")
+    shares: dict[str, int] | None = None
+    if plain is None:
+        shares = {}
+    elif plain is not False:
+        try:
+            data = json.loads(plain)
+            shares = {eid: int(raw["share"], 16) for eid, raw in data.items()}
+            for raw in data.values():
+                if raw.get("expires_at") is not None:
+                    int(raw["expires_at"])
+        except Exception:  # noqa: BLE001 — the keyper also stops loading this file on any error
+            shares = None
+            report.fail("state-elections", "dkg_secrets.enc: decrypts but does not load; the"
+                        " keyper would start without some or all of its shares")
+    if shares is not None:
+        served = {e for e in body["elections"] if isinstance(e, str)}
+        if set(shares) != served:
+            report.fail("state-elections", f"dkg_secrets.enc: holds {len(shares)} election(s), but"
+                        f" /status lists {len(served)}; the keyper did not load this folder")
+        else:
+            report.ok("state-elections", f"dkg_secrets.enc holds the {len(shares)} election(s)"
+                      " /status lists")
+
+    plain = load("state-tokens", "bootstrap_tokens.enc")
+    if plain is not False:
+        has = False
+        if plain is not None:
+            try:
+                data = json.loads(plain)
+                has = isinstance(data, dict) and data.get("api_token") is not None
+            except (ValueError, RecursionError):
+                has = False
+        state = str(body["bootstrapped"]).lower()
+        if has != body["bootstrapped"]:
+            report.fail("state-tokens", f"bootstrap_tokens.enc: {'holds' if has else 'has no'}"
+                        f" tokens, but /status says bootstrapped={state}; the keyper did not load"
+                        " this folder")
+        else:
+            report.ok("state-tokens", f"bootstrap_tokens.enc agrees with bootstrapped={state}")
+
+    if shares is None or expected is None:
+        report.skip("shares", "needs a loadable dkg_secrets.enc and the API's elections")
+        return
+    wrong = [e for e, pk in expected.items() if e in shares and g2_to_compressed(mul(G2, shares[e])) != pk]
+    if wrong:
+        for e in wrong:
+            report.fail("shares", f"dkg_secrets.enc: the share for 0x{e} does not match the committee"
+                        " key the API publishes")
+    else:
+        checked = sum(1 for e in expected if e in shares)
+        report.ok("shares", f"{checked} saved share(s) match the committee keys the API publishes")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Check that a keyper is ready for an election. Read-only.")
-    ap.add_argument("--url", required=True, help="the keyper's URL (its public URL)")
-    ap.add_argument("--api-url", help="the API base URL the keyper reads from")
-    ap.add_argument("--address", help="the keyper address registered with the admin (0x + 40 hex)")
+    ap.add_argument("--url", required=True, help="the keyper's URL (its public URL, or localhost with --deep)")
+    ap.add_argument("--api-url", help="the API base URL the keyper reads from; with --deep, the"
+                    " default is SHUTTER_GOVERNANCE_PROTOCOL_API_URL")
+    ap.add_argument("--address", help="the keyper address registered with the admin (0x + 40 hex);"
+                    " with --deep, the default is the signing key's address")
+    ap.add_argument("--coordinator", help="with --deep: the COORDINATOR_IDENTITY the admin gave you")
+    ap.add_argument("--deep", action="store_true",
+                    help="inside the keyper's container only: also check the saved state")
     ap.add_argument("--timeout", type=_timeout, default=10.0,
                     help="seconds to wait for each piece of data before giving up (default 10, at most 86400);"
                     " --deadline limits each whole answer")
@@ -327,18 +492,30 @@ def main() -> int:
     try:
         if args.address:
             expected_address["--address"] = _hex_address(args.address)
+        given_coordinator = _hex_address(args.coordinator) if args.coordinator else None
     except ValueError:
-        ap.error("--address takes a 20-byte hex address (0x + 40 hex)")
-    if not args.api_url:
+        ap.error("--address and --coordinator take a 20-byte hex address (0x + 40 hex)")
+    if args.coordinator and not args.deep:
+        ap.error("--coordinator needs --deep: COORDINATOR_IDENTITY is only in the keyper's environment")
+    api_url = args.api_url or (os.environ.get("SHUTTER_GOVERNANCE_PROTOCOL_API_URL") if args.deep else None)
+    if not api_url:
         ap.error("--api-url is required")
-    if not args.address:
+    if not args.deep and not args.address:
         ap.error("--address is required")
 
     # The keyper refuses a bootstrap stamped further than this from its own clock.
     from shutter_governance_protocol.services.keyper.keyper_bootstrap import NONCE_WINDOW_S
+    from shutter_governance_protocol.services.keyper.keyper_persistence import default_state_dir
 
     report = Report()
-    print(f"keyper {args.url}")
+    print(f"keyper {args.url}{' (--deep)' if args.deep else ''}")
+    fernet = None
+    if args.deep:
+        try:
+            address, fernet = signing_key_from_environment()
+            expected_address["the signing key"] = address
+        except ValueError as e:
+            report.fail("signing-key", str(e))
 
     resp, err, t0, t1 = fetch_status(args.url, args.timeout)
     body = read_status(report, resp, err)
@@ -352,13 +529,22 @@ def main() -> int:
         check_clock(report, resp, t0, t1, NONCE_WINDOW_S)
         api_error = None
         try:
-            expected = expected_shares(args.api_url, bytes.fromhex(body["address"].removeprefix("0x")),
+            expected = expected_shares(api_url, bytes.fromhex(body["address"].removeprefix("0x")),
                                        args.timeout)
         except LimitExceeded as e:
             api_error = str(e)
         except Exception as e:  # noqa: BLE001 — reported by type only
             api_error = type(e).__name__
         check_elections(report, body, expected, api_error)
+
+    if args.deep:
+        check_coordinator(report, given_coordinator)
+        names = ("state-key", "state-elections", "state-tokens", "shares")
+        if fernet is None or body is None:
+            for name in names:
+                report.skip(name, "needs a valid signing key" if fernet is None else "needs a valid /status")
+        else:
+            check_state(report, default_state_dir(), fernet, body, expected)
 
     if body is not None:
         print(f"  info     bootstrapped={str(body['bootstrapped']).lower()} (false is normal before the"

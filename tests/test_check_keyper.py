@@ -12,6 +12,7 @@ import email.utils
 import gzip
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -25,6 +26,7 @@ from flask import Flask, Response, jsonify, redirect, request
 from werkzeug.serving import WSGIRequestHandler
 
 from shutter_governance_protocol.core.authz import Signer
+from shutter_governance_protocol.services.keyper.keyper_persistence import derive_fernet
 
 from keyper_committee import CHECK, Committee, lines, run_check
 
@@ -56,6 +58,12 @@ def check(c: Committee, i: int = 1, *extra: str, url=None, env=None, **kw):
                      *extra, hidden=c.secrets(), env=env, **kw)
 
 
+def deep(c: Committee, i: int = 1, *extra: str, url=None, **env_overrides):
+    """--deep, with keyper ``i``'s container environment."""
+    return run_check("--deep", "--url", url or c.urls[i], "--coordinator", "0x" + c.coordinator.identity.hex(),
+                     *extra, hidden=c.secrets(), env=c.container_env(i, **env_overrides))
+
+
 def stub(c: Committee, status_body=None, *, code=200, raw=None):
     """A stand-in for a keyper that serves the given /status answer."""
     app = Flask("stub")
@@ -73,6 +81,7 @@ def stub(c: Committee, status_body=None, *, code=200, raw=None):
 
 
 DEFAULT = ["status", "pubkey-sig", "address", "clock", "elections"]
+DEEP = DEFAULT + ["coordinator", "state-key", "state-elections", "state-tokens", "shares"]
 
 
 # -- a ready keyper ---------------------------------------------------------- #
@@ -95,10 +104,8 @@ def test_ready_keyper_passes_after_the_dkg(elected):
     (["--api-url", "http://127.0.0.1:9"], "--address is required"),
     (["--address", "0x" + "11" * 20], "--api-url is required"),
     (["--address", "0x1234", "--api-url", "http://127.0.0.1:9"], "20-byte hex address"),
-    # The checks that need the keyper's own environment are not part of this one.
-    (["--address", "0x" + "11" * 20, "--api-url", "http://127.0.0.1:9", "--deep"], "unrecognized"),
     (["--address", "0x" + "11" * 20, "--api-url", "http://127.0.0.1:9", "--coordinator", "0x" + "22" * 20],
-     "unrecognized"),
+     "--coordinator needs --deep"),
     (["--address", "0x" + "11" * 20, "--api-url", "http://127.0.0.1:9", "--env-file", "x"], "unrecognized"),
     (["--address", "0x" + "11" * 20, "--api-url", "http://127.0.0.1:9", "--state-dir", "x"], "unrecognized"),
 ])
@@ -485,6 +492,197 @@ def test_elections_fails_when_the_api_cannot_be_read(committee):
     assert "cannot read the elections from the API" in proc.stdout
 
 
+# -- --deep: inside the keyper's container -------------------------------------- #
+
+def test_deep_passes_on_a_ready_keyper(elected):
+    proc = deep(elected)
+    assert proc.returncode == 0, proc.stdout
+    assert lines(proc) == dict.fromkeys(DEEP, "ok")
+    assert "1 saved share(s) match" in proc.stdout
+
+
+def test_deep_passes_before_registration(committee):
+    proc = deep(committee)
+    assert proc.returncode == 0, proc.stdout
+    assert lines(proc) == dict.fromkeys(DEEP, "ok")
+
+
+def test_deep_defaults_the_api_url_from_the_environment(elected):
+    proc = run_check("--deep", "--url", elected.urls[1], hidden=elected.secrets(),
+                     env=elected.container_env(1))
+    assert proc.returncode == 0, proc.stdout
+
+
+@pytest.mark.parametrize("value,why", [
+    (None, "is not set here"),
+    ("0x" + "00" * 32, "not 32-byte hex"),               # zero is not a key
+    ("0x" + "ff" * 32, "not 32-byte hex"),               # above the curve order
+    ("{good}g", "not 32-byte hex"),                      # one wrong character
+])
+def test_deep_reports_a_bad_signing_key_without_echoing_it(elected, value, why):
+    c = elected
+    value = value and value.format(good="0x" + c.key_hex(1)[:-1])
+    proc = run_check("--deep", "--url", c.urls[1], hidden=c.secrets(),
+                     env=c.container_env(1, KEYPER_SIGNING_KEY=value))
+    assert proc.returncode == 1 and lines(proc)["signing-key"] == "FAILED"
+    assert why in proc.stdout
+    if value:
+        assert value.lower().removeprefix("0x") not in (proc.stdout + proc.stderr).lower()
+
+
+@pytest.mark.parametrize("value,why", [
+    ("0x" + "11" * 20, "but --coordinator"),
+    (None, "not set"),
+    ("0x1234", "not a 20-byte"),
+    ("0X{coord}", "not a 20-byte"),   # the keyper strips only "0x" and fails to start
+])
+def test_deep_coordinator_fails_when_missing_or_wrong(committee, value, why):
+    value = value and value.format(coord=committee.coordinator.identity.hex())
+    proc = deep(committee, COORDINATOR_IDENTITY=value)
+    assert proc.returncode == 1 and lines(proc)["coordinator"] == "FAILED", proc.stdout
+    assert why in proc.stdout
+
+
+@pytest.mark.parametrize("extra,env,why", [
+    (["--coordinator", "0x1234"], {}, "20-byte hex address"),
+    ([], {"SHUTTER_GOVERNANCE_PROTOCOL_API_URL": None}, "--api-url is required"),
+])
+def test_deep_refuses_wrong_arguments(committee, extra, env, why):
+    proc = run_check("--deep", "--url", committee.urls[1], *extra, hidden=committee.secrets(),
+                     env=committee.container_env(1, **env))
+    assert proc.returncode == 2 and why in proc.stderr, proc.stderr[-300:]
+
+
+def test_deep_needs_attention_when_the_keyper_has_its_share_but_no_tokens(elected):
+    # A keyper restarted without bootstrap_tokens.enc still holds its share, and its folder
+    # agrees with /status; it only waits for the coordinator to bootstrap it again.
+    c = elected
+    c.stop(1)
+    (c.state_dirs[1] / "bootstrap_tokens.enc").unlink()
+    c.start(1)
+    proc = deep(c)
+    assert proc.returncode == 2, proc.stdout
+    assert lines(proc) == {**dict.fromkeys(DEEP, "ok"), "elections": "WARN"}
+    assert "bootstrapped=false" in proc.stdout
+
+
+def test_deep_coordinator_without_the_0x_prefix_is_accepted(committee):
+    # keyper_server.main parses it with bytes.fromhex(value.removeprefix("0x")).
+    proc = deep(committee, COORDINATOR_IDENTITY=committee.coordinator.identity.hex())
+    assert proc.returncode == 0 and lines(proc)["coordinator"] == "ok"
+
+
+def test_deep_state_fails_when_the_keyper_uses_another_folder(elected):
+    c = elected
+    old = c.state_dirs[1]
+    c.stop(1)
+    c.start(1, state_dir=c.tmp / "fresh")
+    proc = deep(c, KEYPER_STATE_DIR=str(old))
+    assert proc.returncode == 1
+    assert lines(proc)["state-key"] == "FAILED" and lines(proc)["state-elections"] == "FAILED"
+    assert lines(proc)["state-tokens"] == "FAILED"
+
+
+def test_deep_state_fails_when_the_folder_is_missing(committee):
+    proc = deep(committee, KEYPER_STATE_DIR=str(committee.tmp / "nowhere"))
+    assert proc.returncode == 1 and lines(proc)["state-key"] == "FAILED"
+    assert not (committee.tmp / "nowhere").exists()
+
+
+def _rewrite(c: Committee, file: str, transform) -> None:
+    """Change one of keyper 1's state files on disk while the keyper keeps running."""
+    path = c.state_dirs[1] / file
+    fernet = derive_fernet(c.signers[1].private_key)
+    path.write_bytes(transform(fernet, path.read_bytes()))
+
+
+def _bump_shares(fernet, raw):
+    data = json.loads(fernet.decrypt(raw))
+    for row in data.values():
+        row["share"] = hex(int(row["share"], 16) + 1)
+    return fernet.encrypt(json.dumps(data).encode())
+
+
+@pytest.mark.parametrize("damage,name,why", [
+    ("truncated", "state-elections", "does not decrypt"),
+    ("not JSON", "state-elections", "does not load"),
+    ("wrong share", "shares", "does not match the committee key"),
+    ("tokens deleted", "state-tokens", "has no tokens"),
+    ("tokens truncated", "state-tokens", "does not decrypt"),
+    ("key truncated", "state-key", "does not decrypt"),
+])
+def test_deep_finds_a_file_that_would_not_survive_a_restart(elected, damage, name, why):
+    """The keyper still runs on what it loaded, so the default check passes; --deep does not."""
+    c = elected
+    if damage == "truncated":
+        _rewrite(c, "dkg_secrets.enc", lambda f, raw: raw[:20])
+    elif damage == "not JSON":
+        _rewrite(c, "dkg_secrets.enc", lambda f, raw: f.encrypt(b"not json"))
+    elif damage == "wrong share":
+        _rewrite(c, "dkg_secrets.enc", _bump_shares)
+    elif damage == "tokens deleted":
+        (c.state_dirs[1] / "bootstrap_tokens.enc").unlink()
+    elif damage == "tokens truncated":
+        _rewrite(c, "bootstrap_tokens.enc", lambda f, raw: raw[:20])
+    else:
+        _rewrite(c, "encryption_key.enc", lambda f, raw: raw[:20])
+    assert check(c).returncode == 0
+    proc = deep(c)
+    assert proc.returncode == 1 and lines(proc)[name] == "FAILED", proc.stdout
+    assert why in proc.stdout
+
+
+def test_deep_shares_compares_an_election_id_with_letters(committee):
+    """Election 0xab has letters in hex, unlike election 1 in the other tests, so a
+    comparison that changed the case of either side would not find its share."""
+    c = committee
+    eid = c.register(0xAB)
+    c.run_dkg(eid)
+    proc = deep(c)
+    assert proc.returncode == 0 and "1 saved share(s) match" in proc.stdout, proc.stdout
+    _rewrite(c, "dkg_secrets.enc", _bump_shares)
+    proc = deep(c)
+    assert proc.returncode == 1 and lines(proc)["shares"] == "FAILED", proc.stdout
+    assert f"the share for 0x{eid.hex()} does not match" in proc.stdout
+
+
+def test_deep_state_tokens_fails_cleanly_on_a_deeply_nested_file(elected):
+    _rewrite(elected, "bootstrap_tokens.enc", lambda f, raw: f.encrypt(NESTED.encode()))
+    proc = deep(elected)
+    assert proc.stderr == "", proc.stderr[-300:]
+    assert proc.returncode == 1 and lines(proc)["state-tokens"] == "FAILED", proc.stdout
+    assert "RESULT: NOT READY" in proc.stdout
+
+
+def test_deep_reports_an_unreadable_file(elected):
+    path = elected.state_dirs[1] / "dkg_secrets.enc"
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):
+            pytest.skip("running as a user who can read any file")
+        proc = deep(elected)
+    finally:
+        path.chmod(0o644)
+    assert proc.returncode == 1 and "cannot read it (PermissionError)" in proc.stdout
+
+
+@pytest.mark.parametrize("elections", [
+    ["00" * 31 + "02"],    # as many elections as the file holds, but another one
+    [[1], "ab"],           # entries that are not strings are not election ids
+    [{"a": 1}],
+])
+def test_deep_state_elections_compares_the_ids(elected, elections):
+    body = elected.status(1)
+    body["elections"] = elections
+    srv, url, _ = stub(elected, body)
+    try:
+        proc = deep(elected, url=url)
+    finally:
+        srv.shutdown()
+    assert proc.returncode == 1 and lines(proc)["state-elections"] == "FAILED", proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
 # -- read-only, the given URLs only, no secret out ------------------------------ #
 
 # Every run of the check is recorded (keyper_committee.RUNNER): what it opened, the
@@ -513,12 +711,14 @@ def _operator_folder(c: Committee, tmp_path: pathlib.Path) -> pathlib.Path:
     return folder
 
 
-def _audited(c: Committee, tmp_path: pathlib.Path, base_env: dict, args: list[str]) -> list[list[str]]:
+def _audited(c: Committee, tmp_path: pathlib.Path, base_env: dict, args: list[str],
+             state_files: tuple[str, ...] = ()) -> list[list[str]]:
     """Run the check from a folder that holds the key in env files, with the bytecode cache
     on. Assert, on top of what every run asserts, that it wrote no bytecode and changed no
     state file, contacted exactly the keyper and the API, sent the keyper only one GET
-    /status, and opened only the standard library, the installed packages and the check.
-    Return what it recorded, less the reads of the bytecode cache."""
+    /status, and opened only the standard library, the installed packages, the check and
+    the named files of keyper 1's state folder. Return what it recorded, less the reads of
+    the bytecode cache."""
     env = {k: v for k, v in base_env.items() if k != "PYTHONDONTWRITEBYTECODE"}
     cwd = _operator_folder(c, tmp_path)
     cache = tmp_path / "pycache"
@@ -539,7 +739,7 @@ def _audited(c: Committee, tmp_path: pathlib.Path, base_env: dict, args: list[st
     # the interpreter looks for on its path.
     python = {sysconfig.get_path(k) for k in ("stdlib", "platstdlib", "purelib", "platlib")}
     python |= {p for p in sys.path if p.endswith(".zip")}
-    allowed = [*map(pathlib.Path, python), cache, CHECK]
+    allowed = [*map(pathlib.Path, python), cache, CHECK, *(c.state_dirs[1] / f for f in state_files)]
     opened = {(cwd / e[1]).resolve() for e in audit if e[0] == "read"}
     assert [str(f) for f in opened if not any(f.is_relative_to(a.resolve()) for a in allowed)] == []
     assert _tree_hash(c.state_dirs[1]) == before
@@ -552,6 +752,9 @@ def _audited(c: Committee, tmp_path: pathlib.Path, base_env: dict, args: list[st
     return [e for e in audit if not (e[0] == "read" and e[1].startswith(str(cache)))]
 
 
+STATE_FILES = ("bootstrap_tokens.enc", "dkg_secrets.enc", "encryption_key.enc")
+
+
 def test_default_check_reads_no_state_and_contacts_only_the_two_urls(elected, tmp_path):
     # The keyper's whole environment is there too, and the default check must not use it.
     c = elected
@@ -559,6 +762,22 @@ def test_default_check_reads_no_state_and_contacts_only_the_two_urls(elected, tm
                      ["--url", c.urls[1], "--api-url", c.api_url, "--address", c.address(1)])
     assert [e[1] for e in audit if e[0] == "read" and e[1].startswith(str(c.tmp))] == []
     assert [e for e in audit if e in (["env", "KEYPER_SIGNING_KEY"], ["env-walk", ""])] == []
+
+
+def test_deep_check_only_reads_the_state_and_contacts_only_the_two_urls(elected, tmp_path):
+    c = elected
+    audit = _audited(c, tmp_path, c.container_env(1),
+                     ["--deep", "--url", c.urls[1], "--coordinator", "0x" + c.coordinator.identity.hex()],
+                     state_files=STATE_FILES)
+    assert sorted({pathlib.Path(e[1]).name for e in audit
+                   if e[0] == "read" and e[1].startswith(str(c.tmp))}) == list(STATE_FILES)
+    # Of the variables container_env gives it, it reads the four it needs, one at a time, and
+    # it never lists the whole environment.
+    container = {"KEYPER_SIGNING_KEY", "COORDINATOR_IDENTITY", "KEYPER_STATE_DIR",
+                 "SHUTTER_GOVERNANCE_PROTOCOL_API_URL", "KEYPER_PORT"}
+    assert {e[1] for e in audit if e[0] == "env"} & container == {
+        "KEYPER_SIGNING_KEY", "COORDINATOR_IDENTITY", "KEYPER_STATE_DIR", "SHUTTER_GOVERNANCE_PROTOCOL_API_URL"}
+    assert [e for e in audit if e[0] == "env-walk"] == []
 
 
 def test_elections_does_not_follow_a_redirect_from_the_api(committee):

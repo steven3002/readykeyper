@@ -8,7 +8,9 @@ Readiness checks for the keypers of Shutter's Permanent Private Voting suite ([s
 - [What's here now](#whats-here-now)
 - [Prerequisites](#prerequisites)
 - [Check a keyper](#check-a-keyper)
+- [Check a keyper from inside its container](#check-a-keyper-from-inside-its-container)
 - [The check against the local set](#the-check-against-the-local-set)
+- [The deep check against the local set](#the-deep-check-against-the-local-set)
 - [Run the tests](#run-the-tests)
 - [Reproduce the gaps](#reproduce-the-gaps)
 - [Milestones](#milestones)
@@ -29,8 +31,9 @@ Operators learn about these when a vote fails.
 
 - **The reproduction (M1).** [`repro/`](repro) reproduces the four gaps above on a local set of three keypers and a coordinator, with the output of each saved.
 - **The default check (M2).** [`check/check_keyper.py`](check/check_keyper.py) checks a keyper from outside, with no secrets: its status, its announced key and address, its clock, and the elections it holds. [`check/demo.py`](check/demo.py) runs it against the local set from M1, and [`tests/`](tests) holds its tests.
+- **The deep check (M3).** `check/check_keyper.py --deep` runs inside the keyper's container and also checks what only the keyper's own environment and saved state show: the coordinator identity it trusts, its three state files, and the key share it saved for each election. [`check/demo_deep.py`](check/demo_deep.py) runs it against the same local set.
 
-From outside, the default check sees three of the four gaps: a keyper that lost its key share, in both forms, until the election's result is published; and a clock that is off, as the keyper's `Date` header shows it. It does not see a wrong coordinator identity. The deep check and the restore test are the next milestones and are not here yet; see [Milestones](#milestones).
+From outside, the default check sees three of the four gaps: a keyper that lost its key share, in both forms, until the election's result is published; and a clock that is off, as the keyper's `Date` header shows it. It does not see a wrong coordinator identity. The deep check sees that one when it is given the coordinator address the admin gave out, and it sees a saved state file that would not load at the next restart while the keyper still runs on what it loaded. The restore test is the next milestone and is not here yet; see [Milestones](#milestones).
 
 ## Prerequisites
 
@@ -75,9 +78,35 @@ It needs no secret and is read-only: it opens no key, state or env file, writes 
 
 What it cannot see from outside:
 
-- **The coordinator identity** the keyper trusts. It is only in the keyper's environment, so a wrong one shows only when key generation fails. The deep check (M3) reads it.
+- **The coordinator identity** the keyper trusts. It is only in the keyper's environment, so a wrong one shows only when key generation fails. The deep check reads it.
 - **Whether the saved state would load.** A lost share shows only once the keyper has restarted without it, and only until the election's result is published. The deep check reads the state files.
 - **A clock offset the `Date` header does not carry.** The keyper stamps its answers and checks a bootstrap with the same clock, so the header shows its offset. Behind a proxy that sets its own `Date`, as nginx does by default, it is the proxy's clock that is checked.
+
+## Check a keyper from inside its container
+
+`--deep` runs the five checks above and five more that need the keyper's own environment and saved state, so it runs inside the keyper's container. The keyper's image does not hold the check, so `python3` reads it from standard input and nothing is copied into the container. With the suite's [`deploy/docker-compose.keyper.yml`](https://github.com/shutter-network/shutter-governance-protocol/blob/d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac/deploy/docker-compose.keyper.yml), from this repository's folder:
+
+```sh
+docker compose -f <path to>/docker-compose.keyper.yml --env-file <path to>/.env.keyper \
+    exec -T keyper python3 - --deep --url http://localhost:<KEYPER_PORT> \
+    --coordinator 0x<the coordinator address the admin gave you> < check/check_keyper.py
+```
+
+Under `--deep`, the API URL defaults to the keyper's own `SHUTTER_GOVERNANCE_PROTOCOL_API_URL` and the address to the one its signing key gives, so `--api-url` and `--address` are optional. `--coordinator` is optional too, but without it the `coordinator` check can only show the address the keyper trusts, for you to compare with the one the admin gave you. The check uses the suite's own code, which the keyper's image already holds. It was run against the suite at commit `d3fadc5`, not against a published image, which may hold another version.
+
+| Check | What it checks |
+|---|---|
+| `coordinator` | `COORDINATOR_IDENTITY` is a 20-byte address, and the one given with `--coordinator`. The keyper refuses a bootstrap from any other coordinator. |
+| `state-key` | `encryption_key.enc` decrypts with the keyper's state key, to the encryption key `/status` serves. |
+| `state-elections` | `dkg_secrets.enc` decrypts, loads as the keyper loads it at start, and holds the elections `/status` lists. |
+| `state-tokens` | `bootstrap_tokens.enc` agrees with `bootstrapped` on `/status`. |
+| `shares` | Each saved key share matches the committee key the public API publishes for this keyper in that election. |
+
+The state folder is the keyper's own `KEYPER_STATE_DIR`, `/keyper-state` in the suite's compose file. The exit codes are the same as the default check's: `0` ready, `1` a check failed, `2` nothing failed but a check was skipped or warned, or the arguments were wrong.
+
+`--deep` reads the signing key from the container's `KEYPER_SIGNING_KEY`, which it needs to decrypt the state files, and reads `COORDINATOR_IDENTITY`, `KEYPER_STATE_DIR` and `SHUTTER_GOVERNANCE_PROTOCOL_API_URL`. It opens the three state files read-only and writes nothing. Its output never holds a key, share or token, and it connects only to the keyper and the public API.
+
+The keyper loads its state files only when it starts, so a damaged file does not show in `/health` or the default check until the next restart, when the keyper starts without what the file held: for `dkg_secrets.enc`, its key shares. Run `--deep` before a planned restart or upgrade, as well as after the key generation.
 
 ## The check against the local set
 
@@ -111,13 +140,37 @@ The exit code is `0` when every state gave the result above and `1` when one did
 python check/demo.py | diff - check/logs/all.log
 ```
 
+## The deep check against the local set
+
+[`check/demo_deep.py`](check/demo_deep.py) runs the deep check against the same local set. It runs as its own process with keyper 2's environment (its signing key, its coordinator identity, the API URL and its state folder), as it would inside keyper 2's container, and reads the check from standard input, as the command above does. After each run, the demo makes sure the output holds neither the signing key nor a saved share.
+
+```sh
+python check/demo_deep.py
+```
+
+The run takes about 20 seconds and ends with:
+
+```
+AS EXPECTED      ready                       ready, exit code 0
+AS EXPECTED      wrong-coordinator-identity  'coordinator' FAILED, exit code 1 (the default check: ready)
+AS EXPECTED      damaged-state               'state-*' FAILED, exit code 1 (/health 200, the default check: ready)
+```
+
+| State | What the checks report | Saved output |
+|---|---|---|
+| `ready` | Every check passes, the five deep ones included, before and after the key generation. | [log](check/logs/deep-ready.log) |
+| `wrong-coordinator-identity` | Keyper 2 trusts another coordinator. The default check reports ready. Given the admin's address with `--coordinator`, the deep check fails `coordinator`. Without `--coordinator` it shows the address keyper 2 trusts and passes. | [log](check/logs/deep-wrong-coordinator-identity.log) |
+| `damaged-state` | One of keyper 2's state files is cut short on disk while it keeps running: `dkg_secrets.enc`, then `bootstrap_tokens.enc`, then `encryption_key.enc`, each in a fresh set. Each time `/health` answers `200` and the default check reports ready, and the deep check fails `state-elections`, `state-tokens` or `state-key`. After a restart on the damaged `dkg_secrets.enc`, keyper 2 has lost its share and the default check fails `elections`. | [log](check/logs/deep-damaged-state.log) |
+
+As with the default demo, the exit code is `0` when every state gave the result above, one state can be run by name, and a run can be compared with the saved one: `python check/demo_deep.py | diff - check/logs/deep-all.log`.
+
 ## Run the tests
 
 ```sh
 python -m pytest
 ```
 
-The 84 tests take about two minutes. They run the check in its own process against keypers built from the suite's code on `127.0.0.1` ([`tests/keyper_committee.py`](tests/keyper_committee.py)) and stand-ins that answer badly. Each check has a test that fails on a broken keyper, and the ready keyper passes every check. Every run of the check is searched for each test key, share and token, in hex, decimal and base64, in what it printed, what it sent, and what any server received from it, and fails if it wrote a file, read the signing key or connected to any other address.
+The 113 tests take about three minutes. They run the check in its own process against keypers built from the suite's code on `127.0.0.1` ([`tests/keyper_committee.py`](tests/keyper_committee.py)) and stand-ins that answer badly. Each check has a test that fails on a broken keyper, and the ready keyper passes every check. A `--deep` run gets the keyper's environment and state folder, as in its container, and the deep tests damage the state files under a running keyper. Every run of the check is searched for each test key, share and token, in hex, decimal and base64, in what it printed, what it sent, and what any server received from it, and fails if it wrote a file or connected to any other address. A default run also fails if it read the signing key. An audited `--deep` run must open only the three state files and, of the keyper's own variables, read only the four it needs.
 
 ## Reproduce the gaps
 
@@ -164,8 +217,8 @@ The set is the voting suite's own keyper (`build_keyper_app`) and coordinator (`
 | | Milestone | Issue | |
 |---|---|---|---|
 | M1 | Reproduce the gaps on a local three-keyper set | #1 | done |
-| M2 | The default check, no secrets needed | #2 | **this release** |
-| M3 | The deep check, inside the keyper container | #3 | coming |
+| M2 | The default check, no secrets needed | #2 | done |
+| M3 | The deep check, inside the keyper container | #3 | **this release** |
 | M4 | The restore test | #4 | coming |
 | M5 | Install, docs and an operator checklist | #5 | coming |
 | M6 | Feedback from operators | #6 | coming |
@@ -174,9 +227,9 @@ The set is the voting suite's own keyper (`build_keyper_app`) and coordinator (`
 The checks:
 
 - **Default mode, no secrets needed (here now).** Run from outside the keyper, it checks the keyper's status, its announced key and address against the deployment's public API, its clock, and the elections it holds. See [Check a keyper](#check-a-keyper).
-- **Deep mode (M3, coming).** Run inside the keyper's container with `--deep`, it also checks the coordinator identity, the stored state, and the key share for each election.
+- **Deep mode (here now).** Run inside the keyper's container with `--deep`, it also checks the coordinator identity, the stored state, and the key share for each election. See [Check a keyper from inside its container](#check-a-keyper-from-inside-its-container).
 - **Restore test (M4, coming).** Proves that a restored keyper still holds the share the vote count needs, and that a bad restore is caught: an empty folder, a backup from before key generation, or a missing secrets file.
-- **Read-only.** It writes nothing, prints no key, share or token, and connects only to the keyper and the public API.
+- **Read-only.** It writes nothing, prints no key, share or token, and connects only to the keyper and the public API. The default check reads no secret; the deep check reads the signing key and the state files inside the container, and prints neither.
 - **Exit codes:** `0` ready, `1` not ready, `2` needs attention.
 
 ## Licence

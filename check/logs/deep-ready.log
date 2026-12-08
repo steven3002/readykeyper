@@ -1,0 +1,48 @@
+The deep check against M1's local set of three keypers and a coordinator
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; nothing connects outside this machine. The deep check runs as its
+own process with keyper 2's environment and state folder, as it would in keyper 2's
+container: it reads the signing key and the state, and prints neither
+
+== A ready keyper, checked from inside
+  command: python check/demo_deep.py ready
+  three keypers, no keyper changed; the check is given the coordinator address the
+  admin gave out, with --coordinator
+  keyper 2, before any election:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 0 election(s) the API expects
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 0 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=false
+      ok       shares           0 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: ready
+    exit code 0
+    output holds the signing key or a saved share: no
+  election 1 registered, key generated, two ballots cast
+  keyper 2, after the key generation:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 1 election(s) the API expects
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 1 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=true
+      ok       shares           1 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=true (false is normal before the first election), elections held: 1
+    RESULT: ready
+    exit code 0
+    output holds the signing key or a saved share: no
+  AS EXPECTED: every check ok, the five deep ones included; exit code 0, before and after the key generation
+
+AS EXPECTED      ready                       ready, exit code 0

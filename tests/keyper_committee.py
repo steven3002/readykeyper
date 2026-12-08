@@ -11,6 +11,9 @@ does. Every key is generated fresh when a committee is made.
 This is a separate harness from repro/committee.py: it also serves the public API's read
 surface, records every byte the servers receive, and runs the check in its own process
 under an audit hook.
+
+``--deep`` runs inside the keyper's container, with the keyper's environment. Here that
+is modelled by giving the check's process the same variables the keyper reads.
 """
 
 from __future__ import annotations
@@ -303,8 +306,7 @@ class Committee:
         return "0x" + self.signers[i].identity.hex()
 
     def container_env(self, i: int, **overrides) -> dict:
-        """The variables keyper ``i``'s container has (the suite's docker-compose.keyper.yml),
-        so a test can show the check does not use them."""
+        """The variables keyper ``i``'s container has (the suite's docker-compose.keyper.yml)."""
         env = dict(os.environ)
         env.update(KEYPER_SIGNING_KEY="0x" + self.key_hex(i),
                    COORDINATOR_IDENTITY="0x" + self.coordinator.identity.hex(),
@@ -531,7 +533,7 @@ def run_check(*args: str, hidden: tuple[str, ...], cwd: pathlib.Path | None = No
     forms() gives) appears in what it printed, in any byte it sent through Python's socket
     class, in any name it looked up, in any request any server of the tests received while
     it ran, or in any byte such a server read from a connection opened while it ran; and
-    that each of those connections was one the check made, and that it did not read
+    that each of those connections was one the check made. A default run must not read
     KEYPER_SIGNING_KEY or walk the environment. The result also carries ``audit`` (the
     recorded events) and ``received`` (the requests the servers received).
     """
@@ -571,7 +573,7 @@ def run_check(*args: str, hidden: tuple[str, ...], cwd: pathlib.Path | None = No
     assert_hidden(read(connections), hidden, "the bytes a server read from the check")
     bad = [e for e in what["events"] if e[0] not in ALLOWED_EVENTS]
     assert not bad, f"the check wrote a file, started a process or sent to an address: {bad[:5]}"
-    given = _given_hosts(args)
+    given = _given_hosts(args, run_env)
     bad = [e[1] for e in what["events"] if e[0] == "connect" and tuple(e[1]) not in given]
     assert not bad, f"the check connected to {bad[:5]}, not only to {sorted(given)}"
     bad = [e[1] for e in what["events"] if e[0] == "lookup" and e[1] not in {h for h, _ in given}]
@@ -583,15 +585,19 @@ def run_check(*args: str, hidden: tuple[str, ...], cwd: pathlib.Path | None = No
         e[1][0] in (socket.AF_INET, socket.AF_INET6) and e[1][1] & SOCKET_TYPE_MASK == socket.SOCK_STREAM
         and e[1][2] in TCP_PROTOCOLS)]
     assert not bad, f"the check made a socket that is not TCP (family, type, protocol): {bad[:5]}"
-    bad = [e for e in what["events"] if e in (["env", "KEYPER_SIGNING_KEY"], ["env-walk", ""])]
-    assert not bad, f"the check read the signing key or the whole environment: {bad}"
+    if "--deep" not in args:
+        bad = [e for e in what["events"] if e in (["env", "KEYPER_SIGNING_KEY"], ["env-walk", ""])]
+        assert not bad, f"the default check read the signing key or the whole environment: {bad}"
     proc.audit, proc.received = what["events"], received
     return proc
 
 
-def _given_hosts(args: tuple[str, ...]) -> set[tuple[str, int]]:
-    """(host, port) of the --url and --api-url the check was given."""
+def _given_hosts(args: tuple[str, ...], env: dict) -> set[tuple[str, int]]:
+    """(host, port) of the --url and the API URL the check was given: --api-url, or with
+    --deep, SHUTTER_GOVERNANCE_PROTOCOL_API_URL from its environment."""
     urls = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--url", "--api-url")]
+    if "--deep" in args:
+        urls.append(env.get("SHUTTER_GOVERNANCE_PROTOCOL_API_URL", ""))
     out = set()
     for url in urls:
         with contextlib.suppress(ValueError):
