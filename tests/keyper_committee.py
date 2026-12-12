@@ -1,6 +1,6 @@
 """A three-keyper committee on 127.0.0.1 whose keypers can be killed and restored, the
 public API's read surface over the same data layer, and a runner for
-``check/check_keyper.py``, for test_check_keyper.
+``check/check_keyper.py``, for test_check_keyper and test_keyper_restore.
 
 Each keyper is the voting suite's ``build_keyper_app`` served by ``make_server``, as in
 the suite's own test_coordinator_tally. A restart keeps the keyper's port, so the URL in
@@ -319,6 +319,14 @@ class Committee:
                 break
             time.sleep(0.05)
         return outcome
+
+    def totals(self, eid: bytes) -> list[int] | None:
+        """The published totals, or None when no result was published."""
+        return None if (result := self.dl.get_result(eid)) is None else list(result.totals)
+
+    def decryption_shares(self, eid: bytes) -> int:
+        """How many decryption shares were published for the election."""
+        return len(self.dl.list_decryption_shares(eid))
 
     # -- operator side ----------------------------------------------------------- #
 
