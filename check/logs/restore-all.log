@@ -1,0 +1,116 @@
+The restore test against M1's local set of three keypers and a coordinator
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; nothing connects outside this machine. Keyper 2 is killed and
+restored, and the deep check runs as its own process with keyper 2's environment and
+restored folder, as it would in keyper 2's container, before the vote count
+
+== A good restore
+  command: python check/demo_restore.py good-restore
+  election 1 registered, key generated, two ballots cast
+  keyper 2 is killed; keyper 3 is down, so the count needs keyper 2's share
+  keyper 2 comes back on a backup of its folder taken after the key generation
+  the restored folder holds: bootstrap_tokens.enc, dkg_secrets.enc, encryption_key.enc
+  keyper 2, the deep check, after the restore:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 1 election(s) the API expects
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 1 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=true
+      ok       shares           1 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=true (false is normal before the first election), elections held: 1
+    RESULT: ready
+    exit code 0
+    output holds the signing key or a saved share: no
+  count (coordinator): tallied, totals [6, 15, 0], on 2 decryption share(s)
+  AS EXPECTED: the deep check reports ready (exit code 0), and the count is tallied on the shares of keypers 1 and 2, [6, 15, 0]
+
+== A bad restore: an empty folder
+  command: python check/demo_restore.py empty-folder
+  election 1 registered, key generated, two ballots cast
+  keyper 2 is killed; keyper 3 is down, so the count needs keyper 2's share
+  keyper 2 comes back on an empty folder, as on a new or wiped volume
+  the restored folder holds: nothing
+  keyper 2, the deep check, after the restore:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      FAILED   elections        MISSING <election 1>: the API expects a share this keyper does not hold
+      WARN     elections        not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 0 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=false
+      ok       shares           0 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+    output holds the signing key or a saved share: no
+  count (coordinator): tally_abandoned, totals None, on 0 decryption share(s)
+  AS EXPECTED: the deep check fails 'elections' (exit code 1), naming the share keyper 2 does not hold, and the count is abandoned with no result
+
+== A bad restore: a backup from before key generation
+  command: python check/demo_restore.py backup-before-key-generation
+  election 1 registered, key generated, two ballots cast
+  keyper 2 is killed; keyper 3 is down, so the count needs keyper 2's share
+  keyper 2 comes back on a backup of its folder taken before the election was registered
+  the restored folder holds: encryption_key.enc
+  keyper 2, the deep check, after the restore:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      FAILED   elections        MISSING <election 1>: the API expects a share this keyper does not hold
+      WARN     elections        not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 0 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=false
+      ok       shares           0 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=false (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+    output holds the signing key or a saved share: no
+  count (coordinator): tally_abandoned, totals None, on 0 decryption share(s)
+  AS EXPECTED: the deep check fails 'elections' (exit code 1), naming the share keyper 2 does not hold, and the count is abandoned with no result
+
+== A bad restore: a folder without the secrets file
+  command: python check/demo_restore.py without-secrets-file
+  election 1 registered, key generated, two ballots cast
+  keyper 2 is killed; keyper 3 is down, so the count needs keyper 2's share
+  keyper 2 comes back on a backup taken after the key generation, without dkg_secrets.enc
+  the restored folder holds: bootstrap_tokens.enc, encryption_key.enc
+  keyper 2, the deep check, after the restore:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      FAILED   elections        MISSING <election 1>: the API expects a share this keyper does not hold
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 0 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=true
+      ok       shares           0 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=true (false is normal before the first election), elections held: 0
+    RESULT: NOT READY, 1 FAILED
+    exit code 1
+    output holds the signing key or a saved share: no
+  count (coordinator): tally_abandoned, totals None, on 1 decryption share(s)
+  AS EXPECTED: the deep check fails 'elections' (exit code 1), naming the share keyper 2 does not hold, and the count is abandoned with no result
+
+AS EXPECTED      good-restore                  ready, exit code 0; the count is tallied, [6, 15, 0]
+AS EXPECTED      empty-folder                  'elections' FAILED, exit code 1; the count is abandoned
+AS EXPECTED      backup-before-key-generation  'elections' FAILED, exit code 1; the count is abandoned
+AS EXPECTED      without-secrets-file          'elections' FAILED, exit code 1; the count is abandoned
