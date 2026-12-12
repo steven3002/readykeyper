@@ -11,6 +11,7 @@ Readiness checks for the keypers of Shutter's Permanent Private Voting suite ([s
 - [Check a keyper from inside its container](#check-a-keyper-from-inside-its-container)
 - [The check against the local set](#the-check-against-the-local-set)
 - [The deep check against the local set](#the-deep-check-against-the-local-set)
+- [Run the restore test](#run-the-restore-test)
 - [Run the tests](#run-the-tests)
 - [Reproduce the gaps](#reproduce-the-gaps)
 - [Milestones](#milestones)
@@ -32,8 +33,9 @@ Operators learn about these when a vote fails.
 - **The reproduction (M1).** [`repro/`](repro) reproduces the four gaps above on a local set of three keypers and a coordinator, with the output of each saved.
 - **The default check (M2).** [`check/check_keyper.py`](check/check_keyper.py) checks a keyper from outside, with no secrets: its status, its announced key and address, its clock, and the elections it holds. [`check/demo.py`](check/demo.py) runs it against the local set from M1, and [`tests/`](tests) holds its tests.
 - **The deep check (M3).** `check/check_keyper.py --deep` runs inside the keyper's container and also checks what only the keyper's own environment and saved state show: the coordinator identity it trusts, its three state files, and the key share it saved for each election. [`check/demo_deep.py`](check/demo_deep.py) runs it against the same local set.
+- **The restore test (M4).** [`tests/test_keyper_restore.py`](tests/test_keyper_restore.py) kills one keyper of three and restores it, and shows that a good restore still holds the share the vote count needs and that three bad restores are caught by the check before the count is abandoned. [`check/demo_restore.py`](check/demo_restore.py) runs the same restores against the local set.
 
-From outside, the default check sees three of the four gaps: a keyper that lost its key share, in both forms, until the election's result is published; and a clock that is off, as the keyper's `Date` header shows it. It does not see a wrong coordinator identity. The deep check sees that one when it is given the coordinator address the admin gave out, and it sees a saved state file that would not load at the next restart while the keyper still runs on what it loaded. The restore test is the next milestone and is not here yet; see [Milestones](#milestones).
+From outside, the default check sees three of the four gaps: a keyper that lost its key share, in both forms, until the election's result is published; and a clock that is off, as the keyper's `Date` header shows it. It does not see a wrong coordinator identity. The deep check sees that one when it is given the coordinator address the admin gave out, and it sees a saved state file that would not load at the next restart while the keyper still runs on what it loaded. The restore test shows the deep check telling a restored keyper that holds its share from one that does not.
 
 ## Prerequisites
 
@@ -164,13 +166,51 @@ AS EXPECTED      damaged-state               'state-*' FAILED, exit code 1 (/hea
 
 As with the default demo, the exit code is `0` when every state gave the result above, one state can be run by name, and a run can be compared with the saved one: `python check/demo_deep.py | diff - check/logs/deep-all.log`.
 
+## Run the restore test
+
+The restore test asks whether a keyper restored from a backup still holds the share the vote count needs, and whether the check tells a good restore from a bad one before the count does. It is part of the tests:
+
+```sh
+python -m pytest tests/test_keyper_restore.py
+```
+
+Each of its four tests runs its own election on three keypers, any two of which can decrypt, with two ballots whose totals are `[6, 15, 0]`. Keyper 2 is then killed and comes back on a restored state folder, with its own signing key and on its own port, as a container restored onto a new volume does. Keyper 3 is down, so the count needs keyper 2's share. Before the count, the deep check runs with keyper 2's environment and the restored folder, as it would after a restore inside keyper 2's container.
+
+| Restore | The restored folder holds | The deep check | The count |
+|---|---|---|---|
+| A backup taken after the key generation | all three state files | ready, exit code `0`: every check passes and the saved share matches the committee key | `tallied`, `[6, 15, 0]`, on the decryption shares of keypers 1 and 2 |
+| An empty folder | nothing | not ready, exit code `1`: `elections` fails, `MISSING` the election, and warns that keyper 2 is not bootstrapped | `tally_abandoned`, no result, 0 shares |
+| A backup from before key generation | `encryption_key.enc` | not ready, exit code `1`, as for an empty folder | `tally_abandoned`, no result, 0 shares |
+| A backup without the secrets file, `dkg_secrets.enc` | `encryption_key.enc`, `bootstrap_tokens.enc` | not ready, exit code `1`: `elections` fails, `MISSING` the election | `tally_abandoned`, no result, 1 share (keyper 1's) |
+
+In each bad restore it is `elections` that fails, not a `state-*` check. The keyper started on the restored folder, so the folder agrees with what `/status` serves; what is wrong is that the public API expects a share for the election and neither the folder nor `/status` holds one. As in every test, each run of the check is searched for each key, share and token, the restored folders' own included.
+
+The count is abandoned in all three bad restores, but for two different reasons. The empty folder and the pre-key-generation backup hold no bootstrap tokens either, so keyper 2 does not bootstrap and the count ends before its share is asked for: no decryption shares are published. Only the backup without the secrets file leaves keyper 2 bootstrapped but without its share, so the count asks keyper 2, does not get a share, and ends on the one share left — which is what shows that the count needs the restored share.
+
+[`check/demo_restore.py`](check/demo_restore.py) runs the same four restores against M1's local set and prints what the deep check printed and how the count ended:
+
+```sh
+python check/demo_restore.py
+```
+
+The run takes about 15 seconds and ends with:
+
+```
+AS EXPECTED      good-restore                  ready, exit code 0; the count is tallied, [6, 15, 0]
+AS EXPECTED      empty-folder                  'elections' FAILED, exit code 1; the count is abandoned
+AS EXPECTED      backup-before-key-generation  'elections' FAILED, exit code 1; the count is abandoned
+AS EXPECTED      without-secrets-file          'elections' FAILED, exit code 1; the count is abandoned
+```
+
+The saved output of each restore: [`good-restore`](check/logs/restore-good-restore.log), [`empty-folder`](check/logs/restore-empty-folder.log), [`backup-before-key-generation`](check/logs/restore-backup-before-key-generation.log) and [`without-secrets-file`](check/logs/restore-without-secrets-file.log). As with the other demos, the exit code is `0` when every restore gave the result above, one restore can be run by name, and a run can be compared with the saved one: `python check/demo_restore.py | diff - check/logs/restore-all.log`.
+
 ## Run the tests
 
 ```sh
 python -m pytest
 ```
 
-The 113 tests take about three minutes. They run the check in its own process against keypers built from the suite's code on `127.0.0.1` ([`tests/keyper_committee.py`](tests/keyper_committee.py)) and stand-ins that answer badly. Each check has a test that fails on a broken keyper, and the ready keyper passes every check. A `--deep` run gets the keyper's environment and state folder, as in its container, and the deep tests damage the state files under a running keyper. Every run of the check is searched for each test key, share and token, in hex, decimal and base64, in what it printed, what it sent, and what any server received from it, and fails if it wrote a file or connected to any other address. A default run also fails if it read the signing key. An audited `--deep` run must open only the three state files and, of the keyper's own variables, read only the four it needs.
+The 117 tests take about three minutes. They run the check in its own process against keypers built from the suite's code on `127.0.0.1` ([`tests/keyper_committee.py`](tests/keyper_committee.py)) and stand-ins that answer badly. Each check has a test that fails on a broken keyper, and the ready keyper passes every check. A `--deep` run gets the keyper's environment and state folder, as in its container, and the deep tests damage the state files under a running keyper. Every run of the check is searched for each test key, share and token, in hex, decimal and base64, in what it printed, what it sent, and what any server received from it, and fails if it wrote a file or connected to any other address. A default run also fails if it read the signing key. An audited `--deep` run must open only the three state files and, of the keyper's own variables, read only the four it needs.
 
 ## Reproduce the gaps
 
@@ -218,8 +258,8 @@ The set is the voting suite's own keyper (`build_keyper_app`) and coordinator (`
 |---|---|---|---|
 | M1 | Reproduce the gaps on a local three-keyper set | #1 | done |
 | M2 | The default check, no secrets needed | #2 | done |
-| M3 | The deep check, inside the keyper container | #3 | **this release** |
-| M4 | The restore test | #4 | coming |
+| M3 | The deep check, inside the keyper container | #3 | done |
+| M4 | The restore test | #4 | **this release** |
 | M5 | Install, docs and an operator checklist | #5 | coming |
 | M6 | Feedback from operators | #6 | coming |
 | M7 | Optional: a pointer from the suite's own operator docs | #7 | coming |
@@ -228,7 +268,7 @@ The checks:
 
 - **Default mode, no secrets needed (here now).** Run from outside the keyper, it checks the keyper's status, its announced key and address against the deployment's public API, its clock, and the elections it holds. See [Check a keyper](#check-a-keyper).
 - **Deep mode (here now).** Run inside the keyper's container with `--deep`, it also checks the coordinator identity, the stored state, and the key share for each election. See [Check a keyper from inside its container](#check-a-keyper-from-inside-its-container).
-- **Restore test (M4, coming).** Proves that a restored keyper still holds the share the vote count needs, and that a bad restore is caught: an empty folder, a backup from before key generation, or a missing secrets file.
+- **Restore test (here now).** Proves that a restored keyper still holds the share the vote count needs, and that a bad restore is caught: an empty folder, a backup from before key generation, or a missing secrets file. See [Run the restore test](#run-the-restore-test).
 - **Read-only.** It writes nothing, prints no key, share or token, and connects only to the keyper and the public API. The default check reads no secret; the deep check reads the signing key and the state files inside the container, and prints neither.
 - **Exit codes:** `0` ready, `1` not ready, `2` needs attention.
 

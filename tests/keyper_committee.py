@@ -1,6 +1,6 @@
 """A three-keyper committee on 127.0.0.1 whose keypers can be killed and restored, the
 public API's read surface over the same data layer, and a runner for
-``check/check_keyper.py``, for test_check_keyper.
+``check/check_keyper.py``, for test_check_keyper and test_keyper_restore.
 
 Each keyper is the voting suite's ``build_keyper_app`` served by ``make_server``, as in
 the suite's own test_coordinator_tally. A restart keeps the keyper's port, so the URL in
@@ -150,11 +150,34 @@ class ManualClock:
         self.t = t
 
 
+class OneCallAtATime:
+    """The suite's in-memory data layer, taking one call at a time, as in repro/committee.py.
+    The adapter is written for a single thread, but here the keypers' background
+    aggregation threads, the coordinator and the API call it at once. Without the lock a
+    coordinator scan during the count sometimes fails with "dictionary changed size during
+    iteration" and returns "error", which ends tally() before the count does."""
+
+    def __init__(self, inner: InMemoryDataLayer):
+        self.inner = inner
+        self._lock = threading.RLock()
+
+    def __getattr__(self, name):
+        value = getattr(self.inner, name)
+        if not callable(value):
+            return value
+
+        def call(*args, **kwargs):
+            with self._lock:
+                return value(*args, **kwargs)
+
+        return call
+
+
 class Committee:
     def __init__(self, tmp_path: pathlib.Path):
         self.tmp = tmp_path
         self.clock = ManualClock(0)
-        self.dl = InMemoryDataLayer(clock=self.clock)
+        self.dl = OneCallAtATime(InMemoryDataLayer(clock=self.clock))
         self.coordinator = Signer.generate()  # also the result publisher
         self.admin = Signer.generate()
         self.gateway = Signer.generate()
@@ -250,7 +273,7 @@ class Committee:
         """Register the next election, or the one numbered ``election``: the in-memory data
         layer numbers them in sequence, so its counter is moved to just before it."""
         if election is not None:
-            self.dl._next_id = election - 1
+            self.dl.inner._next_id = election - 1
         cfg = ElectionConfig(
             election_id=(self.dl._next_id + 1).to_bytes(32, "big"), num_candidates=3, budget=3, mode=Mode.EXACT,
             variant=Variant.A, weighted=True, duplicate_policy=DuplicatePolicy.LAST_WINS,
@@ -296,6 +319,14 @@ class Committee:
                 break
             time.sleep(0.05)
         return outcome
+
+    def totals(self, eid: bytes) -> list[int] | None:
+        """The published totals, or None when no result was published."""
+        return None if (result := self.dl.get_result(eid)) is None else list(result.totals)
+
+    def decryption_shares(self, eid: bytes) -> int:
+        """How many decryption shares were published for the election."""
+        return len(self.dl.list_decryption_shares(eid))
 
     # -- operator side ----------------------------------------------------------- #
 
