@@ -91,6 +91,8 @@ Run it before the election is registered, after the key generation, and after an
 | `1` | Not ready: a check failed. |
 | `2` | Needs attention: nothing failed, but a check was skipped or warned, or the arguments were wrong. |
 
+[What each result means](#what-each-result-means) lists every line the check can print and what to do about it.
+
 It needs no secret and is read-only: it opens no key, state or env file, writes nothing, connects only to the two URLs given, ignores proxy settings, and does not follow redirects. Its output never holds a key, share or token. Each answer must arrive in full within `--deadline` seconds (default 30) and be at most `--max-bytes` long (default 8 MiB); `--timeout` (default 10) bounds each wait for data. `python check/check_keyper.py --help` lists the options.
 
 What it cannot see from outside:
@@ -116,7 +118,7 @@ Under `--deep`, the API URL defaults to the keyper's own `SHUTTER_GOVERNANCE_PRO
 | `coordinator` | `COORDINATOR_IDENTITY` is a 20-byte address, and the one given with `--coordinator`. The keyper refuses a bootstrap from any other coordinator. |
 | `state-key` | `encryption_key.enc` decrypts with the keyper's state key, to the encryption key `/status` serves. |
 | `state-elections` | `dkg_secrets.enc` decrypts, loads as the keyper loads it at start, and holds the elections `/status` lists. |
-| `state-tokens` | `bootstrap_tokens.enc` agrees with `bootstrapped` on `/status`. |
+| `state-tokens` | `bootstrap_tokens.enc` is present and agrees with `bootstrapped` on `/status`. This shows the file is there, not that its tokens are current: a keyper can read as `bootstrapped` on an older restored file and still need the coordinator to re-admit it to a count. |
 | `shares` | Each saved key share matches the committee key the public API publishes for this keyper in that election. |
 
 The state folder is the keyper's own `KEYPER_STATE_DIR`, `/keyper-state` in the suite's compose file. The exit codes are the same as the default check's: `0` ready, `1` a check failed, `2` nothing failed but a check was skipped or warned, or the arguments were wrong.
@@ -124,6 +126,59 @@ The state folder is the keyper's own `KEYPER_STATE_DIR`, `/keyper-state` in the 
 `--deep` reads the signing key from the container's `KEYPER_SIGNING_KEY`, which it needs to decrypt the state files, and reads `COORDINATOR_IDENTITY`, `KEYPER_STATE_DIR` and `SHUTTER_GOVERNANCE_PROTOCOL_API_URL`. It opens the three state files read-only and writes nothing. Its output never holds a key, share or token, and it connects only to the keyper and the public API.
 
 The keyper loads its state files only when it starts, so a damaged file does not show in `/health` or the default check until the next restart, when the keyper starts without what the file held: for `dkg_secrets.enc`, its key shares. Run `--deep` before a planned restart or upgrade, as well as after the key generation.
+
+## What each result means
+
+Each line of the output is one check's result: `ok`, `FAILED`, `WARN` or `skipped`, then the check's name and what it found. An `info` line shows whether the keyper is bootstrapped and how many elections it holds; it is not a check. The last line is the overall result, and the exit code goes with it:
+
+| Last line | Exit code | What to do next |
+|---|---|---|
+| `RESULT: ready` | `0` | Nothing. Every check ran and passed. |
+| `RESULT: NOT READY, <n> FAILED` | `1` | Fix each `FAILED` line, using the tables below, and run the check again before the next key generation or count. |
+| `RESULT: NOT A PASS, nothing failed but <n> skipped or warned` | `2` | Read each `WARN` and `skipped` line. Something could not be checked or needs action, so the keyper has not been shown to be ready. |
+| `usage: …` and `error: …`, with no `RESULT` line | `2` | The arguments were wrong, and nothing was checked. The error says which. |
+
+When a check cannot run because another one failed first, it prints `skipped` with what it needs, such as `needs a valid /status`; fix the first failure.
+
+### The default check
+
+| Check | Line | What it means | What to do |
+|---|---|---|---|
+| `status` | `FAILED no answer from <url> (<error>)` | Nothing answered at the URL: the keyper is down, or the URL, its port, its DNS name, its TLS certificate or a firewall is wrong. The error is the kind of failure, such as `ConnectTimeout` or `SSLError`. | Make sure the container is running and `/health` answers on the keyper's host. Then check the URL: it must be the public URL you gave the admin, which the coordinator also uses, and the check must run from outside your network. |
+| | `FAILED GET /status answered <code>, not 200` | Something answered, but it was not the keyper's status: a proxy's error page such as `502`, a wrong path (`404`), or a redirect, which the check reports rather than follows. | Fix the proxy in front of the keyper, or give the URL that answers `/status` itself. |
+| | `FAILED GET /status did not answer with a JSON object`, or `FAILED /status is missing or mistypes: <fields>` | What answers is not this suite's keyper, or runs a version whose `/status` differs. | Check that the URL reaches your keyper, and which image it runs. The check was run against the suite at commit `d3fadc5`. |
+| | `FAILED GET /status from <url>: the answer exceeded the <n>-second deadline (--deadline)` or `… the <n>-byte cap (--max-bytes)` | The answer was too slow or too long. A keyper's `/status` is short, well under the default cap of 8 MiB. | On a slow link, raise `--deadline`. A long answer is not a keyper's status: check the URL. |
+| `pubkey-sig` | `FAILED encryptionPubkeySig does not verify against <address> (<error>); the coordinator will not bootstrap this keyper` | The keyper signs its encryption key with its signing key when it starts, so its own `/status` always verifies. What answers at the URL is not that keyper's `/status`, unchanged. The coordinator makes the same check before it bootstraps a keyper, so the key generation would fail. | Find out what answers at the URL: another service, or something in front of the keyper that changes or caches its answers. |
+| `address` | `FAILED /status serves <address>, but --address is <address>` | The keyper runs with another signing key than the one whose address you registered, or the URL reaches another keyper. A keyper cannot take part in an election that lists another address. | Make sure `KEYPER_SIGNING_KEY` in your env file is the key of the registered address, then recreate the container (see [after a restart](#after-a-restart)). If the address you registered is the wrong one, tell the admin before the election is registered. |
+| | `FAILED /status serves <address>, but the signing key is <address>` (`--deep` only) | `--url` does not reach the keyper in this container. | Give `http://localhost:<KEYPER_PORT>`, with the port from your env file. |
+| | `skipped /status serves <address>; give --address to check it` (`--deep` only) | The signing key could not be read (see `signing-key` below), and no `--address` was given. | Fix `signing-key`, or give `--address`. |
+| `clock` | `FAILED Date header is <±n> s from this machine's clock (limit 300 s); the keyper will refuse the coordinator's bootstrap` | The keyper's clock and the clock of the machine running the check are more than 300 s apart. The keyper refuses a bootstrap stamped further than that from its own clock, so the key generation fails. Behind a proxy that sets its own `Date`, the proxy host's clock is the one compared. | Make sure the machine running the check keeps the right time, then sync the keyper host's clock with NTP. On a host with systemd, `timedatectl` shows whether the clock is synchronized. |
+| | `skipped the answer has no readable Date header` | Something in front of the keyper removed or changed the header. | Check the keyper host's clock by hand. |
+| `elections` | `ok /status lists all 0 election(s) the API expects` | The public API expects no share from this address: normal before the first key generation. | If you expected an election, check that `--api-url` is the deployment's API and `--address` the address you registered. |
+| | `FAILED MISSING 0x<election>: the API expects a share this keyper does not hold` | That election's key was generated with this keyper's share, and no result is published yet, but the keyper does not hold the share: it restarted or was restored without the state file that held it. If the count needs this share, it is abandoned. | Restore from a backup that holds the share — the newest one taken after that election's key generation — as in [after a restore](#after-a-restore), keeping the current folder aside. If no backup holds the share, it is lost: tell the admin, since the count now depends on the other keypers' shares. |
+| | `FAILED cannot read the elections from the API (<error>)` | The URL given as the API did not answer as the suite's public API does. | Give the API base URL the admin gave you, with no path. Under `--deep`, the default is the keyper's own `SHUTTER_GOVERNANCE_PROTOCOL_API_URL`; if that one fails, the keyper cannot read its elections either. |
+| | `WARN not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally` | The API expects a share from this keyper, and the keyper holds no bootstrap tokens: it restarted or was restored without `bootstrap_tokens.enc`. Without them it refuses the coordinator's calls, so the count does not get its share even when the keyper holds it. | Put back **only** `bootstrap_tokens.enc`, from the newest backup that holds it: stop the keyper, copy its current state folder aside, copy that one file into place, start the keyper and run `--deep` again. Do not replace the whole folder — that would overwrite a newer election's share in `dkg_secrets.enc`. If no backup has the file, tell the admin: in the suite at `d3fadc5` the coordinator re-bootstraps a keyper before a key generation, and during a count only when every committee member answers, so a count that needs this keyper's share can stay abandoned until then. Putting the file back lets the keyper bootstrap again; on its own it does not rejoin a count already under way, so if a count is under way, tell the admin either way. |
+
+### The deep check
+
+These run only with `--deep`, inside the keyper's container. The keyper reads its state files only when it starts, so a `state-*` or `shares` failure usually means the files on disk are not what the keyper runs on, and the keyper would start without what they held. **Do not restart the keyper until they pass**: until then, what the files should hold is still in its memory.
+
+| Check | Line | What it means | What to do |
+|---|---|---|---|
+| `signing-key` | `FAILED KEYPER_SIGNING_KEY is not set here; --deep runs inside the keyper's container` | The check ran where the keyper's environment is not: on the host, or in another container. The `state-*` and `shares` checks are then skipped. | Run it with the `docker compose … exec -T keyper` command [above](#check-a-keyper-from-inside-its-container). |
+| | `FAILED KEYPER_SIGNING_KEY is not 32-byte hex` | The key in the container does not parse as the keyper parses it. The check never prints it. | Check the `KEYPER_SIGNING_KEY` line in your env file. |
+| `coordinator` | `ok COORDINATOR_IDENTITY is 0x…; compare it with the address the admin gave you, or pass --coordinator` | The address is well formed, but was not compared with anything. | Compare it yourself, or run again with `--coordinator`. |
+| | `FAILED COORDINATOR_IDENTITY is 0x…, but --coordinator is 0x…; the keyper will refuse the coordinator's bootstrap` | The keyper trusts another coordinator than the admin's, so the key generation fails. | Set `COORDINATOR_IDENTITY` in your env file to the admin's address and recreate the container (see [after a restart](#after-a-restart)). |
+| | `FAILED COORDINATOR_IDENTITY is not set here`, or `… is not a 20-byte hex address (0x + 40 hex); no bootstrap can verify against it` | The keyper cannot verify any bootstrap. | As above. |
+| `state-key` | `FAILED encryption_key.enc: missing; the keyper writes it at start, so <folder> is not the folder it uses` | The keyper writes this file when it first starts, so either the check read another folder than the keyper's, or the file was removed since. | Check `KEYPER_STATE_DIR` and the volume the container mounts. If the file was removed, put it back from a backup: at its next start, the keyper would make a new encryption key. |
+| | `FAILED encryption_key.enc: does not decrypt with this keyper's key` | The file was written under another signing key: a folder from another keyper, or the signing key has changed. | Use this keyper's own folder and its own signing key. |
+| | `FAILED encryption_key.enc: holds another key than the one /status serves, so the keyper is not using this folder`, or `… does not hold an X25519 key` | The file was replaced or damaged after the keyper started, or the folder is not the keyper's. | As above; put back a good copy from a backup before the next restart. |
+| `state-elections` | `FAILED dkg_secrets.enc: decrypts but does not load; the keyper would start without some or all of its shares` | The file holding the key shares is damaged. The keyper still holds its shares in memory, and loses them at its next restart. | Put back a good copy from a backup taken after the latest key generation, and run `--deep` again before any restart. |
+| | `FAILED dkg_secrets.enc: holds <n> election(s), but /status lists <m>; the keyper did not load this folder` | The file does not hold what the keyper loaded: another folder, or a file replaced since. | As for `state-key`. |
+| `state-tokens` | `FAILED bootstrap_tokens.enc: has no tokens, but /status says bootstrapped=true; …`, or `… holds tokens, but /status says bootstrapped=false; …` | The file does not hold what the keyper loaded. With no tokens on disk, the keyper comes back not bootstrapped at its next restart (see the `WARN` above). | As for `state-key`. |
+| `state-key`, `state-elections`, `state-tokens` | `FAILED <file>: cannot read it (<error>)`, or `FAILED <file>: does not decrypt with this keyper's key` | The check, which runs as the container's user, cannot read the file; or the file was written under another signing key. | Fix the file's owner, or use this keyper's own folder and key. |
+| `shares` | `FAILED dkg_secrets.enc: the share for 0x<election> does not match the committee key the API publishes` | The saved share is not the one this keyper contributed to that election's key, so it cannot help decrypt the count. | Restore from the newest backup that holds the right share, taken after that election's key generation, keeping the current folder aside (as in [after a restore](#after-a-restore)). If none holds the right share, tell the admin. |
+| | `skipped needs a loadable dkg_secrets.enc and the API's elections` | Another line failed first. | Fix that one. |
 
 ## The check against the local set
 
