@@ -6,9 +6,12 @@ Readiness checks for the keypers of Shutter's Permanent Private Voting suite ([s
 
 - [The problem](#the-problem)
 - [What's here now](#whats-here-now)
-- [Prerequisites](#prerequisites)
+- [Install](#install)
 - [Check a keyper](#check-a-keyper)
 - [Check a keyper from inside its container](#check-a-keyper-from-inside-its-container)
+- [What each result means](#what-each-result-means)
+- [Operator checklist](#operator-checklist)
+- [Install and run it for the first time](#install-and-run-it-for-the-first-time)
 - [The check against the local set](#the-check-against-the-local-set)
 - [The deep check against the local set](#the-deep-check-against-the-local-set)
 - [Run the restore test](#run-the-restore-test)
@@ -34,6 +37,7 @@ Operators learn about these when a vote fails.
 - **The default check (M2).** [`check/check_keyper.py`](check/check_keyper.py) checks a keyper from outside, with no secrets: its status, its announced key and address, its clock, and the elections it holds. [`check/demo.py`](check/demo.py) runs it against the local set from M1, and [`tests/`](tests) holds its tests.
 - **The deep check (M3).** `check/check_keyper.py --deep` runs inside the keyper's container and also checks what only the keyper's own environment and saved state show: the coordinator identity it trusts, its three state files, and the key share it saved for each election. [`check/demo_deep.py`](check/demo_deep.py) runs it against the same local set.
 - **The restore test (M4).** [`tests/test_keyper_restore.py`](tests/test_keyper_restore.py) kills one keyper of three and restores it, and shows that a good restore still holds the share the vote count needs and that three bad restores are caught by the check before the count is abandoned. [`check/demo_restore.py`](check/demo_restore.py) runs the same restores against the local set.
+- **Install, docs and an operator checklist (M5).** [Install](#install) is one command. [What each result means](#what-each-result-means) lists every line the check can print, what it means and what to do about it, and the [operator checklist](#operator-checklist) says what to run before an election is registered, after a restart and after a restore. [`check/demo_install.py`](check/demo_install.py) installs it in a fresh copy of this repository and runs it for the first time.
 
 From outside, the default check sees three of the four gaps: a keyper that lost its key share, in both forms, until the election's result is published; and a clock that is off, as the keyper's `Date` header shows it. It does not see a wrong coordinator identity. The deep check sees that one when it is given the coordinator address the admin gave out, and it sees a saved state file that would not load at the next restart while the keyper still runs on what it loaded. The restore test shows the deep check telling a restored keyper that holds its share from one that does not.
 
@@ -209,6 +213,27 @@ A restore puts a backup of the state folder back on the host: stop the keyper, m
    - `WARN not bootstrapped`, exit code `2`: the restored folder has no `bootstrap_tokens.enc`. The keyper holds its share, but the count will not get it. Put that one file back from the newest backup that has it, keeping the current folder aside, as in the `WARN not bootstrapped` row of [what each result means](#what-each-result-means); if none has it, tell the admin.
 2. **The default check,** to see that the restored keyper answers at its public URL.
 
+## Install and run it for the first time
+
+[`check/demo_install.py`](check/demo_install.py) follows the [install](#install) as on a machine where nothing was installed before. It copies this repository's files to a fresh folder and runs the install command from this README there, with an empty home folder, so with no pip cache or pip configuration; it stops if this README no longer gives that command. It then makes sure that what was installed is exactly what `requirements.txt` pins, and runs the check for the first time with the new environment's Python, against a ready keyper of the local set from M1 (`python check/demo.py ready`). It needs only Python's standard library, so it runs with `python3` before anything is installed:
+
+```sh
+python3 check/demo_install.py
+```
+
+The install needs access to GitHub and PyPI; the first run needs no network. The run took 30 seconds here, most of it the install; it removes its folder at the end, and ends with:
+
+```
+AS EXPECTED      install                     the packages requirements.txt pins, and nothing else
+AS EXPECTED      first-run                   ready, exit code 0
+```
+
+The exit code is `0` when both gave the result above, `1` when one did not, and `2` when the run could not start. The output holds no key, port or path, so it can be compared with the [saved run](check/logs/install.log); as with the other demos, a `clock` line can differ by a second:
+
+```sh
+python3 check/demo_install.py | diff - check/logs/install.log
+```
+
 ## The check against the local set
 
 [`check/demo.py`](check/demo.py) runs the check against the local set from M1 ([`repro/committee.py`](repro/committee.py), unchanged), with the public API's read surface served over the same data layer. It checks a ready keyper, then a keyper in each of M1's four states:
@@ -358,8 +383,8 @@ The set is the voting suite's own keyper (`build_keyper_app`) and coordinator (`
 | M1 | Reproduce the gaps on a local three-keyper set | #1 | done |
 | M2 | The default check, no secrets needed | #2 | done |
 | M3 | The deep check, inside the keyper container | #3 | done |
-| M4 | The restore test | #4 | **this release** |
-| M5 | Install, docs and an operator checklist | #5 | coming |
+| M4 | The restore test | #4 | done |
+| M5 | Install, docs and an operator checklist | #5 | **this release** |
 | M6 | Feedback from operators | #6 | coming |
 | M7 | Optional: a pointer from the suite's own operator docs | #7 | coming |
 
@@ -368,6 +393,7 @@ The checks:
 - **Default mode, no secrets needed (here now).** Run from outside the keyper, it checks the keyper's status, its announced key and address against the deployment's public API, its clock, and the elections it holds. See [Check a keyper](#check-a-keyper).
 - **Deep mode (here now).** Run inside the keyper's container with `--deep`, it also checks the coordinator identity, the stored state, and the key share for each election. See [Check a keyper from inside its container](#check-a-keyper-from-inside-its-container).
 - **Restore test (here now).** Proves that a restored keyper still holds the share the vote count needs, and that a bad restore is caught: an empty folder, a backup from before key generation, or a missing secrets file. See [Run the restore test](#run-the-restore-test).
+- **Install and operator docs (here now).** One install command, every result explained with what to do about it, and a checklist for before an election, after a restart and after a restore. See [Install](#install), [What each result means](#what-each-result-means) and [Operator checklist](#operator-checklist).
 - **Read-only.** It writes nothing, prints no key, share or token, and connects only to the keyper and the public API. The default check reads no secret; the deep check reads the signing key and the state files inside the container, and prints neither.
 - **Exit codes:** `0` ready, `1` not ready, `2` needs attention.
 

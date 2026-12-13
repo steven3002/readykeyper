@@ -1,0 +1,59 @@
+Install the check as the README says, in a fresh copy of this repository, and run it
+for the first time. The install reaches GitHub and PyPI; the first run stays on this
+machine. The copy is removed at the end
+
+== Install
+  command: python3 check/demo_install.py
+  a fresh copy of this repository, an empty home folder: no pip cache, no pip configuration
+  $ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+    exit code 0
+  installed, besides what a new environment holds: 45 packages; requirements.txt pins 45
+  each at the version requirements.txt pins: yes
+  the suite from its archive at commit d3fadc5: yes
+  nothing else installed: yes
+  $ .venv/bin/pip check
+    No broken requirements found.
+    exit code 0
+  AS EXPECTED: the packages requirements.txt pins, and nothing else
+
+== First run
+  the check, with the new environment's Python, against a ready keyper of M1's local set
+  $ .venv/bin/python check/demo.py ready
+    The default check against M1's local set of three keypers and a coordinator
+    each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+    with fresh test keys; the check runs as its own process; nothing connects outside this machine
+
+    == A ready keyper
+      command: python check/demo.py ready
+      three keypers, no keyper changed
+      keyper 2, before any election:
+      $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+        keyper http://127.0.0.1:<port>
+          ok       status           GET /status answered 200 with its five fields
+          ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+          ok       address          <keyper 2 address> matches --address
+          ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+          ok       elections        /status lists all 0 election(s) the API expects
+          info     bootstrapped=false (false is normal before the first election), elections held: 0
+        RESULT: ready
+        exit code 0
+      election 1 registered, key generated, two ballots cast
+      keyper 2, after the key generation:
+      $ python check/check_keyper.py --url http://127.0.0.1:<port> --api-url http://127.0.0.1:<port> --address <keyper 2 address>
+        keyper http://127.0.0.1:<port>
+          ok       status           GET /status answered 200 with its five fields
+          ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+          ok       address          <keyper 2 address> matches --address
+          ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+          ok       elections        /status lists all 1 election(s) the API expects
+          info     bootstrapped=true (false is normal before the first election), elections held: 1
+        RESULT: ready
+        exit code 0
+      AS EXPECTED: ready, exit code 0, before and after the key generation
+
+    AS EXPECTED      ready                       ready, exit code 0
+    exit code 0
+  AS EXPECTED: ready, exit code 0
+
+AS EXPECTED      install                     the packages requirements.txt pins, and nothing else
+AS EXPECTED      first-run                   ready, exit code 0
