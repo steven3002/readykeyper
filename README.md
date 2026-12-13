@@ -37,19 +37,34 @@ Operators learn about these when a vote fails.
 
 From outside, the default check sees three of the four gaps: a keyper that lost its key share, in both forms, until the election's result is published; and a clock that is off, as the keyper's `Date` header shows it. It does not see a wrong coordinator identity. The deep check sees that one when it is given the coordinator address the admin gave out, and it sees a saved state file that would not load at the next restart while the keyper still runs on what it loaded. The restore test shows the deep check telling a restored keyper that holds its share from one that does not.
 
-## Prerequisites
+## Install
 
-- **Python 3.11 or later**, the voting suite's own minimum. The reproduction, the check and its tests were run on Python 3.14.4.
-- **The voting suite's code.** It is not published on PyPI, so `requirements.txt` installs it from GitHub at commit [`d3fadc5`](https://github.com/shutter-network/shutter-governance-protocol/tree/d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac), with its `keyper` extra. Git is not needed. The archive is pinned by commit, not by a byte hash: GitHub keeps a commit archive's files the same but may change its compression, which would break a hash.
-- **The Python packages in [`requirements.txt`](requirements.txt)**, each pinned to the version the reproduction and the check were run with: Flask, Werkzeug, requests, cryptography, the suite's BLS12-381 and Ethereum libraries, pytest for the tests, and what they depend on.
+You need Python 3.11 or later, the voting suite's own minimum, and a copy of this repository:
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
+git clone https://github.com/steven3002/readykeyper.git
+cd readykeyper
 ```
 
-Installing needs access to GitHub and PyPI. The check needs to reach the keyper and the public API, and nothing else. Running the reproduction, the demo or the tests needs no network: everything talks over `127.0.0.1`. The reproduction and the demo refuse any connection they make to another address, and a test fails if the check connects to any address but the two it was given. Fresh test keys are generated on every run, and the keypers' state lives in a temporary folder that is removed at the end (a failing test keeps its folder, so it can be looked at).
+Without Git, download and unpack [the archive of `main`](https://github.com/steven3002/readykeyper/archive/refs/heads/main.tar.gz) instead; it unpacks to `readykeyper-main`. Then, in the repository's folder, install it with one command:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+```
+
+This makes a virtual environment in `.venv` and installs into it the packages [`requirements.txt`](requirements.txt) pins, at those versions and nothing else. Nothing is installed outside `.venv`; removing the folder removes the install. The commands below are written with `python`: run `. .venv/bin/activate` once in each new shell, or write `.venv/bin/python` in its place.
+
+- **Python 3.11 or newer** is required (the suite's floor). If this machine's `python3` is older, install a newer one and run it by name — `python3.11 -m venv .venv` (or `3.12`/`3.13`/`3.14`) — in place of `python3` in the command above.
+- **On Debian and Ubuntu**, `python3 -m venv` needs the `python3-venv` package. Without it, the command stops and says to install it with `apt install python3.<minor>-venv`; do that, remove `.venv`, and run the command again.
+- **No compiler is needed.** Every pinned package but the suite has a ready-built wheel for Python 3.11 to 3.14 on Linux (x86-64 and arm64) and macOS (arm64); the suite itself is pure Python and is built from its archive during the install.
+- **The deep check needs no install on the keyper's host.** It runs on the keyper container's own Python and the suite's code its image holds; the host needs only `check/check_keyper.py` and Docker Compose. See [Check a keyper from inside its container](#check-a-keyper-from-inside-its-container).
+
+What the install brings in:
+
+- **The voting suite's code.** It is not published on PyPI, so `requirements.txt` installs it from GitHub at commit [`d3fadc5`](https://github.com/shutter-network/shutter-governance-protocol/tree/d3fadc57ae5dfaedf3a1d6a52a6bcd33ebaffcac), with its `keyper` extra. Git is not needed for it. The archive is pinned by commit, not by a byte hash: GitHub keeps a commit archive's files the same but may change its compression, which would break a hash.
+- **The Python packages in [`requirements.txt`](requirements.txt)**, each pinned to the version the reproduction and the check were run with: Flask, Werkzeug, requests, cryptography, the suite's BLS12-381 and Ethereum libraries, pytest for the tests, and what they depend on. The reproduction, the check and its tests were run on Python 3.14.4.
+
+Installing needs access to GitHub and PyPI. The check needs to reach the keyper and the public API, and nothing else. Running the reproduction, the demos or the tests needs no network, except for the install that `check/demo_install.py` runs: everything talks over `127.0.0.1`. The reproduction and the demo refuse any connection they make to another address, and a test fails if the check connects to any address but the two it was given. Fresh test keys are generated on every run, and the keypers' state lives in a temporary folder that is removed at the end (a failing test keeps its folder, so it can be looked at).
 
 ## Check a keyper
 
