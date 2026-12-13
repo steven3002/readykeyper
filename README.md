@@ -180,6 +180,35 @@ These run only with `--deep`, inside the keyper's container. The keyper reads it
 | `shares` | `FAILED dkg_secrets.enc: the share for 0x<election> does not match the committee key the API publishes` | The saved share is not the one this keyper contributed to that election's key, so it cannot help decrypt the count. | Restore from the newest backup that holds the right share, taken after that election's key generation, keeping the current folder aside (as in [after a restore](#after-a-restore)). If none holds the right share, tell the admin. |
 | | `skipped needs a loadable dkg_secrets.enc and the API's elections` | Another line failed first. | Fix that one. |
 
+## Operator checklist
+
+Each step's command is one of the two [above](#check-a-keyper): the **default check** runs from outside your network against your public URL, and the **deep check** runs inside the keyper's container with `--coordinator` set to the address the admin gave you. Run both from this repository's folder. A step is done when the last line is `RESULT: ready` (exit code `0`). If it is not, look the line up in [What each result means](#what-each-result-means), fix it, and run the step again.
+
+### Before an election is registered
+
+1. **The default check.** Ready shows that the keyper answers at the URL the coordinator will use, that its announced encryption key is signed by the address you registered, and that its clock is within the 300 s the bootstrap allows. `bootstrapped=false` on the `info` line is normal before the first election.
+2. **The deep check, with `--coordinator`.** Ready shows that the keyper trusts the admin's coordinator, which is the one gap the default check cannot see, and that its state folder is the one it uses and loads.
+3. **Once the key is generated,** run the deep check again: `elections` and `shares` now cover the new election. Then back up the whole state folder, all three files: a backup taken now is the one a restore needs.
+
+### After a restart
+
+This covers a planned restart or upgrade, a host reboot, and a restart after a crash. To change the keyper's settings, edit your env file and recreate the container with `docker compose -f <path to>/docker-compose.keyper.yml --env-file <path to>/.env.keyper up -d`: `docker compose restart` does not apply a changed setting.
+
+1. **Before a planned restart, the deep check.** Restart only once it is ready: the keyper loads its state files only when it starts, so a damaged file is lost at the restart.
+2. **After the restart, the deep check.** Ready shows that the keyper came back on its own state folder, that it is bootstrapped again from its saved tokens, that it holds every election the public API expects a share for, and that each saved share matches the published committee key.
+   - `elections` `FAILED MISSING`: the keyper lost a share in the restart. Restore it as below.
+   - `WARN not bootstrapped`: the keyper lost its tokens, and the count will not get its share. Put `bootstrap_tokens.enc` back on its own as in the [result table](#what-each-result-means) — not the whole folder — or tell the admin.
+3. **The default check,** to see that the keyper still answers at its public URL with the right clock.
+
+### After a restore
+
+A restore puts a backup of the state folder back on the host: stop the keyper, move the folder `KEYPER_STATE_DIR_HOST` names in your env file (`../keyper-state` by default) aside — do not delete it — put the **newest** backup's three files in its place, and start it with `docker compose … up -d`. Keep the folder you moved aside until the deep check below is ready, so nothing is lost if the backup turns out to be from before a later key generation.
+
+1. **The deep check, with `--coordinator`.** Only ready shows that the restored keyper holds the share the count needs: `elections` finds every election the public API expects, and `shares` finds each saved share matching the committee key. The [restore test](#run-the-restore-test) shows the difference: after a good restore the check is ready and the count is tallied, and after an empty folder, a backup from before the key generation, or a backup without `dkg_secrets.enc`, `elections` fails with `MISSING` and the count is abandoned.
+   - `elections` `FAILED MISSING`: the backup does not hold that election's share. Use a backup taken after that election's key generation.
+   - `WARN not bootstrapped`, exit code `2`: the restored folder has no `bootstrap_tokens.enc`. The keyper holds its share, but the count will not get it. Put that one file back from the newest backup that has it, keeping the current folder aside, as in the `WARN not bootstrapped` row of [what each result means](#what-each-result-means); if none has it, tell the admin.
+2. **The default check,** to see that the restored keyper answers at its public URL.
+
 ## The check against the local set
 
 [`check/demo.py`](check/demo.py) runs the check against the local set from M1 ([`repro/committee.py`](repro/committee.py), unchanged), with the public API's read surface served over the same data layer. It checks a ready keyper, then a keyper in each of M1's four states:
