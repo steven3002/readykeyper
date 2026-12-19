@@ -2,6 +2,10 @@
 
 Readiness checks for the keypers of Shutter's Permanent Private Voting suite ([shutter-network/shutter-governance-protocol](https://github.com/shutter-network/shutter-governance-protocol)).
 
+A Shutter vote is only counted when enough keypers hand over their decryption shares as the count runs. The catch: a keyper can be running, answer `/health` with `200`, and still be silently unable to do that — and if too many keypers are in that state at once, the count is abandoned even though the shares exist. readykeyper is built to catch that before it costs a vote: it checks whether a keyper is **ready to help count a vote**, not just whether it is up, and surfaces the silent failures `/health` cannot see — before a vote needs the keyper, while there is still time to put it right.
+
+These failures are real, not hypothetical. readykeyper's own readiness checks turned up one in the live voting suite — [a keyper that keeps its share but loses a single credential file](https://github.com/shutter-network/shutter-governance-protocol/issues/8) comes back looking completely healthy, yet is silently dropped from every count that needs it. Ordinary monitoring shows nothing; the deep check flags it in one line. For anyone running a keyper, that is the difference this tool is built to make: between a keyper that looks fine and one that can actually count the vote.
+
 > **Status: in development.** The work is split into the milestones below, each defined in its own issue.
 
 - [The problem](#the-problem)
