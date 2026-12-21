@@ -1,0 +1,56 @@
+Reproducing issue #8 on a local set of three keypers and a coordinator
+suite: shutter-governance-protocol, commit d3fadc57ae5d (before the #8 fix)
+each set is the suite's own keyper and coordinator code in one process, over 127.0.0.1,
+with fresh test keys; the deep check runs as its own process; nothing connects outside this machine
+
+== control: keyper 2 restored from a complete backup (it keeps its tokens)
+  restored folder holds: ['bootstrap_tokens.enc', 'dkg_secrets.enc', 'encryption_key.enc']
+  keyper 2 after the restore: /health 200, /status bootstrapped=True
+  keyper 2, the deep check after the restore:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 1 election(s) the API expects
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 1 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=true
+      ok       shares           1 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=true (false is normal before the first election), elections held: 1
+    RESULT: ready
+    exit code 0
+    output holds the signing key or a saved share: no
+  a coordinator-style call with a stale token: HTTP 401
+  count: tallied, totals [6, 15, 0], on 2 decryption share(s)
+  keyper 2 after the count: bootstrapped=True
+
+== issue #8: keyper 2 restored from a backup missing only bootstrap_tokens.enc
+   (it still holds its share; keyper 3 is down, so the count needs keyper 2's share)
+  restored folder holds: ['dkg_secrets.enc', 'encryption_key.enc']
+  keyper 2 after the restore: /health 200, /status bootstrapped=False
+  keyper 2, the deep check after the restore:
+  $ python - --deep --url http://127.0.0.1:<port> --coordinator <coordinator address> < check/check_keyper.py
+    keyper http://127.0.0.1:<port> (--deep)
+      ok       status           GET /status answered 200 with its five fields
+      ok       pubkey-sig       encryptionPubkeySig verifies against <keyper 2 address>
+      ok       address          <keyper 2 address> matches the signing key
+      ok       clock            Date header is +0 s from this machine's clock (limit 300 s)
+      ok       elections        /status lists all 1 election(s) the API expects
+      WARN     elections        not bootstrapped: the coordinator must install tokens again before this keyper can take part in the tally
+      ok       coordinator      COORDINATOR_IDENTITY is <coordinator address>, the same as --coordinator
+      ok       state-key        encryption_key.enc decrypts to the key /status serves
+      ok       state-elections  dkg_secrets.enc holds the 1 election(s) /status lists
+      ok       state-tokens     bootstrap_tokens.enc agrees with bootstrapped=false
+      ok       shares           1 saved share(s) match the committee keys the API publishes
+      info     bootstrapped=false (false is normal before the first election), elections held: 1
+    RESULT: NOT A PASS, nothing failed but 1 skipped or warned
+    exit code 2
+    output holds the signing key or a saved share: no
+  a coordinator-style call with a stale token: HTTP 503
+  count: tally_abandoned, totals None, on 0 decryption share(s)
+  keyper 2 after the count: bootstrapped=False
+
+REPRODUCED: readykeyper flagged the keyper that still holds its share but is not bootstrapped (exit 2), and the count was abandoned with no result: the issue #8 fault is present and detected.
