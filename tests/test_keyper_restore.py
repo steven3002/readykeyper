@@ -135,3 +135,35 @@ def test_bad_restore_is_caught_and_the_count_is_abandoned(committee, bad):
     assert c.tally(eid) == "tally_abandoned"
     assert c.totals(eid) is None
     assert c.decryption_shares(eid) == shares
+
+
+def test_issue8_tokens_only_loss_is_flagged_and_the_count_is_abandoned(committee):
+    """Issue #8: a keyper restored from a backup missing only bootstrap_tokens.enc still holds
+    its share but reports bootstrapped=false. This is distinct from the bad restores above,
+    which lose the share: here the share is present, so the deep check WARNs "not bootstrapped"
+    (exit code 2) rather than failing 'elections'. On the pre-fix suite the coordinator
+    re-admits a keyper only on a 401, never on the 503 this keyper returns, so a count that
+    needs its share is abandoned with no result, while /status still answers. See
+    repro/reproduce_issue8.py for the same scenario run against the fixed suite as well."""
+    c = committee
+    eid = elect(c)
+    folder = c.copy_state(2, "without-tokens")
+    (folder / "bootstrap_tokens.enc").unlink()
+    assert sorted(p.name for p in folder.iterdir()) == ["dkg_secrets.enc", "encryption_key.enc"]
+    restore(c, folder)
+
+    assert c.status(2)["bootstrapped"] is False
+
+    proc = deep(c)
+    # Not a pass, but nothing FAILED: the share is there; what is missing is the bootstrap.
+    assert proc.returncode == 2, proc.stdout
+    assert lines(proc) == {**dict.fromkeys(DEEP, "ok"), "elections": "WARN"}
+    assert "1 saved share(s) match the committee keys the API publishes" in proc.stdout
+    assert "not bootstrapped: the coordinator must install tokens again before this keyper" in proc.stdout
+    assert "RESULT: NOT A PASS" in proc.stdout
+
+    # The fault: the keyper is never re-bootstrapped, so the count it is needed for is abandoned.
+    assert c.tally(eid) == "tally_abandoned"
+    assert c.totals(eid) is None
+    assert c.decryption_shares(eid) == 0
+    assert c.status(2)["bootstrapped"] is False
