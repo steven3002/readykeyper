@@ -21,6 +21,7 @@ These failures are real, not hypothetical. readykeyper's own readiness checks tu
 - [Run the restore test](#run-the-restore-test)
 - [Run the tests](#run-the-tests)
 - [Reproduce the gaps](#reproduce-the-gaps)
+- [Reproduce issue #8 yourself](#reproduce-issue-8-yourself)
 - [Milestones](#milestones)
 - [Licence](#licence)
 
@@ -379,6 +380,28 @@ All four in one run: [`repro/logs/all-gaps.log`](repro/logs/all-gaps.log).
 ## How this reproduces it
 
 The set is the voting suite's own keyper (`build_keyper_app`) and coordinator (`AutoDKG`) code, with its real cryptography, run in one process. Each keyper is served over HTTP on `127.0.0.1`, and the coordinator bootstraps them, runs the key generation and drives the count over those HTTP calls, as the suite's own tests do. Three things are test doubles: the data layer is the suite's in-memory adapter, taking one call at a time, eligibility is the suite's stub issuer, and the election's clock is moved by hand. The keypers write to the data layer directly, not through the coordinator's relay as in a deployment. A keyper's wall clock is shifted by standing in for the time source in the suite's bootstrap module. This is not the suite's container stack (no Docker, Postgres or chain, and no TLS), and it is not a mock of the keyper. [`repro/committee.py`](repro/committee.py) sets it up.
+
+## Reproduce issue #8 yourself
+
+[Issue #8](https://github.com/shutter-network/shutter-governance-protocol/issues/8) first surfaced from this check. A keyper restored from a backup that is missing only `bootstrap_tokens.enc` still holds its decryption share but reports `bootstrapped=false`, so on the pre-fix suite the coordinator never re-admits it and a count that needs its share is abandoned — while the keyper still answers `/health` with `200`. The deep check surfaces it before the count: the share is present (`shares: ok`) yet it `WARN`s "not bootstrapped" (exit code `2`).
+
+One command stands up a local three-keyper set and a coordinator from the suite's own code, holds an election, restores keyper 2 that way with another keyper down, runs the deep check, and runs the count:
+
+```sh
+bash repro/verify_issue8.sh
+```
+
+It installs the suite at the pre-fix commit `d3fadc5` (the commit `requirements.txt` pins) into a throwaway virtual environment and runs [`repro/reproduce_issue8.py`](repro/reproduce_issue8.py). The output holds no key, port or path, so it can be compared with the saved run, [`repro/logs/issue-8-tokens-only-loss.log`](repro/logs/issue-8-tokens-only-loss.log).
+
+To see it before and after the fix, side by side:
+
+```sh
+bash repro/compare_issue8.sh
+```
+
+This runs the same reproduction against the pre-fix commit `d3fadc5` and the fixed commit `a612db8` (the suite's `main` after [PR #7](https://github.com/shutter-network/shutter-governance-protocol/pull/7) and its follow-ups). The deep check flags the keyper in both — the share is there but it is not bootstrapped — so what changes is the coordinator: on the pre-fix code the count is `tally_abandoned`, and on the fixed code the coordinator re-installs the keyper's token and the count is `tallied` with `[6, 15, 0]`.
+
+[`tests/test_keyper_restore.py`](tests/test_keyper_restore.py) asserts this on every CI run, on the pinned pre-fix suite.
 
 ## Milestones
 
